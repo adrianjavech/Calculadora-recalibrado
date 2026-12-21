@@ -621,30 +621,28 @@ if menu == "🎯 Recomendador de Plan":
                 sufijo_ref = " (est. familiar)" if op1['es_estimado_familiar'] else ""
                 bloque_precio_1 = ""
                 if op1['cuota_mensual_base'] is not None:
-                    bloque_precio_1 = f"""
-                        <p style='text-align:center; color:#004d66; font-size:18px; margin:8px 0 4px 0;'>
-                            Tarifa mensual base ref.{sufijo_ref}: <strong>S/ {op1['cuota_mensual_base']:,.2f}/mes</strong>
-                            <span style='font-size:13px; color:#555;'>(Anual base: S/ {op1['prima_anual_base']:,.2f})</span>
-                        </p>
-                        <p style='text-align:center; color:#0c5460; font-size:13px; margin:0;'>
-                            {op1['etiqueta_precio']}
-                        </p>
-                    """
+                    bloque_precio_1 = (
+                        f"<p style='text-align:center; color:#004d66; font-size:18px; margin:8px 0 4px 0;'>"
+                        f"Tarifa mensual base ref.{sufijo_ref}: <strong>S/ {op1['cuota_mensual_base']:,.2f}/mes</strong> "
+                        f"<span style='font-size:13px; color:#555;'>(Anual base: S/ {op1['prima_anual_base']:,.2f})</span>"
+                        f"</p>"
+                        f"<p style='text-align:center; color:#0c5460; font-size:13px; margin:0;'>"
+                        f"{op1['etiqueta_precio']}"
+                        f"</p>"
+                    )
 
-                st.markdown(
-                    f"""
-                    <div style="background-color:#e6f7ff; padding:28px; border-radius:15px; margin-bottom:20px; border:3px solid #00BFFF;">
-                        <h1 style='text-align:center; color:#00BFFF; font-weight:bold; text-shadow: 2px 2px 4px #aaa; margin-bottom:10px;'>
-                            🎯 PLAN RECOMENDADO: {nombres_planes.get(plan, plan)}
-                        </h1>
-                        <p style='text-align:center; color:#0080ff; font-size:16px; margin-top:10px; margin-bottom:6px;'>
-                            Índice de afinidad estimado para este perfil: <strong>{score_1*100:.1f}%</strong>
-                        </p>
-                        {bloque_precio_1}
-                    </div>
-                    """,
-                    unsafe_allow_html=True
+                html_card_1 = (
+                    f"<div style='background-color:#e6f7ff; padding:28px; border-radius:15px; margin-bottom:20px; border:3px solid #00BFFF;'>"
+                    f"<h1 style='text-align:center; color:#00BFFF; font-weight:bold; text-shadow: 2px 2px 4px #aaa; margin-bottom:10px;'>"
+                    f"🎯 PLAN RECOMENDADO: {nombres_planes.get(plan, plan)}"
+                    f"</h1>"
+                    f"<p style='text-align:center; color:#0080ff; font-size:16px; margin-top:10px; margin-bottom:6px;'>"
+                    f"Índice de afinidad estimado para este perfil: <strong>{score_1*100:.1f}%</strong>"
+                    f"</p>"
+                    f"{bloque_precio_1}"
+                    f"</div>"
                 )
+                st.markdown(html_card_1, unsafe_allow_html=True)
 
                 st.markdown("### 🔄 Opciones Alternativas")
                 col1, col2 = st.columns(2)
@@ -652,62 +650,56 @@ if menu == "🎯 Recomendador de Plan":
                 if op2:
                     precio_2 = ""
                     if op2['cuota_mensual_base'] is not None:
-                        precio_2 = f"""
-                            <p style='text-align:center; color:#004d66; font-size:15px; margin:6px 0 2px 0;'>
-                                <strong>S/ {op2['cuota_mensual_base']:,.2f}/mes</strong> <span style='font-size:12px; color:#666;'>(base ref.)</span>
-                            </p>
-                            <p style='text-align:center; color:#2c5282; font-size:12px; margin:0;'>
-                                {op2['etiqueta_precio']}
-                            </p>
-                        """
-                    with col1:
-                        st.markdown(
-                            f"""
-                            <div style="background-color:#f0f8ff; padding:20px; border-radius:12px; border:2px solid #87CEEB; min-height:195px; display:flex; flex-direction:column; justify-content:center;">
-                                <h3 style='text-align:center; color:#4682B4; margin-bottom:8px; font-size:18px;'>
-                                    Segunda Opción
-                                </h3>
-                                <h2 style='text-align:center; color:#00BFFF; font-weight:bold; font-size:24px; line-height:1.2; padding:0 10px; margin:0;'>
-                                    {nombres_planes.get(op2['plan'], op2['plan'])}
-                                </h2>
-                                <p style='text-align:center; color:#666; font-size:14px; margin:8px 0 2px 0;'>
-                                    Afinidad: <strong>{op2['afinidad']*100:.1f}%</strong>
-                                </p>
-                                {precio_2}
-                            </div>
-                            """,
-                            unsafe_allow_html=True
+                        precio_2 = (
+                            f"<p style='text-align:center; color:#004d66; font-size:15px; margin:6px 0 2px 0;'>"
+                            f"<strong>S/ {op2['cuota_mensual_base']:,.2f}/mes</strong> "
+                            f"<span style='font-size:12px; color:#666;'>(base ref.)</span>"
+                            f"</p>"
+                            f"<p style='text-align:center; color:#2c5282; font-size:12px; margin:0;'>"
+                            f"{op2['etiqueta_precio']}"
+                            f"</p>"
                         )
+                    html_card_2 = (
+                        f"<div style='background-color:#f0f8ff; padding:20px; border-radius:12px; border:2px solid #87CEEB; min-height:195px; display:flex; flex-direction:column; justify-content:center;'>"
+                        f"<h3 style='text-align:center; color:#4682B4; margin-bottom:8px; font-size:18px;'>Segunda Opción</h3>"
+                        f"<h2 style='text-align:center; color:#00BFFF; font-weight:bold; font-size:24px; line-height:1.2; padding:0 10px; margin:0;'>"
+                        f"{nombres_planes.get(op2['plan'], op2['plan'])}"
+                        f"</h2>"
+                        f"<p style='text-align:center; color:#666; font-size:14px; margin:8px 0 2px 0;'>"
+                        f"Afinidad: <strong>{op2['afinidad']*100:.1f}%</strong>"
+                        f"</p>"
+                        f"{precio_2}"
+                        f"</div>"
+                    )
+                    with col1:
+                        st.markdown(html_card_2, unsafe_allow_html=True)
 
                 if op3:
                     precio_3 = ""
                     if op3['cuota_mensual_base'] is not None:
-                        precio_3 = f"""
-                            <p style='text-align:center; color:#004d66; font-size:14px; margin:6px 0 2px 0;'>
-                                <strong>S/ {op3['cuota_mensual_base']:,.2f}/mes</strong> <span style='font-size:12px; color:#666;'>(base ref.)</span>
-                            </p>
-                            <p style='text-align:center; color:#4a5568; font-size:12px; margin:0;'>
-                                {op3['etiqueta_precio']}
-                            </p>
-                        """
-                    with col2:
-                        st.markdown(
-                            f"""
-                            <div style="background-color:#f8f9fa; padding:18px; border-radius:10px; border:1px solid #B0C4DE; min-height:195px; display:flex; flex-direction:column; justify-content:center;">
-                                <h4 style='text-align:center; color:#708090; margin-bottom:8px; font-size:16px;'>
-                                    Tercera Opción
-                                </h4>
-                                <h3 style='text-align:center; color:#4682B4; font-weight:bold; font-size:20px; line-height:1.2; padding:0 10px; margin:0;'>
-                                    {nombres_planes.get(op3['plan'], op3['plan'])}
-                                </h3>
-                                <p style='text-align:center; color:#888; font-size:13px; margin:8px 0 2px 0;'>
-                                    Afinidad: <strong>{op3['afinidad']*100:.1f}%</strong>
-                                </p>
-                                {precio_3}
-                            </div>
-                            """,
-                            unsafe_allow_html=True
+                        precio_3 = (
+                            f"<p style='text-align:center; color:#004d66; font-size:14px; margin:6px 0 2px 0;'>"
+                            f"<strong>S/ {op3['cuota_mensual_base']:,.2f}/mes</strong> "
+                            f"<span style='font-size:12px; color:#666;'>(base ref.)</span>"
+                            f"</p>"
+                            f"<p style='text-align:center; color:#4a5568; font-size:12px; margin:0;'>"
+                            f"{op3['etiqueta_precio']}"
+                            f"</p>"
                         )
+                    html_card_3 = (
+                        f"<div style='background-color:#f8f9fa; padding:18px; border-radius:10px; border:1px solid #B0C4DE; min-height:195px; display:flex; flex-direction:column; justify-content:center;'>"
+                        f"<h4 style='text-align:center; color:#708090; margin-bottom:8px; font-size:16px;'>Tercera Opción</h4>"
+                        f"<h3 style='text-align:center; color:#4682B4; font-weight:bold; font-size:20px; line-height:1.2; padding:0 10px; margin:0;'>"
+                        f"{nombres_planes.get(op3['plan'], op3['plan'])}"
+                        f"</h3>"
+                        f"<p style='text-align:center; color:#888; font-size:13px; margin:8px 0 2px 0;'>"
+                        f"Afinidad: <strong>{op3['afinidad']*100:.1f}%</strong>"
+                        f"</p>"
+                        f"{precio_3}"
+                        f"</div>"
+                    )
+                    with col2:
+                        st.markdown(html_card_3, unsafe_allow_html=True)
 
                 nota_estimacion = (
                     "Para pólizas familiares (>1 afiliado) la referencia estima Cónyuge y/o Hijo(s); confirma las edades exactas en la Calculadora de Tarifas."
