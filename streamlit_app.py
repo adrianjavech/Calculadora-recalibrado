@@ -291,9 +291,15 @@ def cargar_red_clinicas():
         st.warning(f"⚠️ No se pudo leer la red de clínicas: {str(e)}")
         return None
 
+def _extraer_numero_red(red_texto):
+    """Extrae el número entero de red (1 a 8) desde cadenas como 'Red 2'. Menor número = menor copago."""
+    digitos = ''.join(ch for ch in str(red_texto) if ch.isdigit())
+    return int(digitos) if digitos else None
+
 def evaluar_cobertura_clinicas(plan, clinicas_seleccionadas, df_red_clinicas):
     """
-    Evalúa cuántas de las clínicas seleccionadas cubre un plan y en qué nivel de Red (1 a 8).
+    Evalúa cuántas de las clínicas seleccionadas cubre un plan, su nivel de Red (1 a 8)
+    y el nivel promedio de Red para identificar ventajas de menor copago.
     """
     if not clinicas_seleccionadas or df_red_clinicas is None or plan not in df_red_clinicas.columns:
         return {
@@ -302,6 +308,7 @@ def evaluar_cobertura_clinicas(plan, clinicas_seleccionadas, df_red_clinicas):
             'cubre_todas': True,
             'detalle_redes': [],
             'faltantes': [],
+            'red_promedio': None,
             'resumen_texto': ''
         }
 
@@ -309,17 +316,22 @@ def evaluar_cobertura_clinicas(plan, clinicas_seleccionadas, df_red_clinicas):
     mapa_red = dict(zip(sub['Clinica'], sub[plan]))
 
     detalle_redes = []
+    numeros_red = []
     faltantes = []
     for clin in clinicas_seleccionadas:
         red_val = str(mapa_red.get(clin, '-')).strip()
         if red_val not in ('-', '', 'nan', 'None'):
             detalle_redes.append((clin, red_val))
+            num_r = _extraer_numero_red(red_val)
+            if num_r is not None:
+                numeros_red.append(num_r)
         else:
             faltantes.append(clin)
 
     total = len(clinicas_seleccionadas)
     cubiertas = len(detalle_redes)
     cubre_todas = (cubiertas == total)
+    red_promedio = (sum(numeros_red) / len(numeros_red)) if numeros_red else None
 
     if total == 1:
         if cubre_todas:
@@ -341,6 +353,7 @@ def evaluar_cobertura_clinicas(plan, clinicas_seleccionadas, df_red_clinicas):
         'cubre_todas': cubre_todas,
         'detalle_redes': detalle_redes,
         'faltantes': faltantes,
+        'red_promedio': red_promedio,
         'resumen_texto': resumen
     }
 
@@ -412,9 +425,13 @@ def obtener_tarifa_base(df_tarifas, plan, edad, es_hijo=False):
 
 def estimar_tarifa_base_recomendador(df_tarifas, plan, edad_titular, num_afiliados, tiene_hijo_menor):
     """
-    Calcula la tarifa base anual y su referencia mensual (Anual / 12) SIN descuentos de campaña.
-    - Para 1 afiliado: exacta según tarifario_base.xlsx.
-    - Para >1 afiliados: estimada sumando Titular + Cónyuge (edad proxy = titular) y/o Hijos.
+    Calcula la tarifa base anual referencial y su equivalente mensual (Anual / 12) SIN campañas:
+    - 1 afiliado: tarifa base exacta del titular según edad marcada.
+    - >1 afiliados CON hijo menor:
+        * 2 afiliados: Titular (edad marcada) + 1 Hijo menor (0–17 años).
+        * 3+ afiliados: Titular (edad marcada) + 1 adulto de edad similar al titular + hijos menores restantes (0–17 años).
+    - >1 afiliados SIN hijo menor:
+        * Todos los afiliados se estiman con la edad similar a la del titular marcada.
     """
     if df_tarifas is None:
         return None
@@ -423,39 +440,35 @@ def estimar_tarifa_base_recomendador(df_tarifas, plan, edad_titular, num_afiliad
     if tarifa_titular is None:
         return None
 
-    prima_anual = tarifa_titular
-    dependientes = max(0, int(num_afiliados) - 1)
+    total_af = max(1, int(num_afiliados))
+    dependientes = total_af - 1
     es_estimado_familiar = dependientes > 0
     tiene_menor = (tiene_hijo_menor == "Si")
 
-    if dependientes > 0:
-        if tiene_menor:
-            if dependientes == 1:
-                t_hijo = obtener_tarifa_base(df_tarifas, plan, 10, es_hijo=True)
-                if t_hijo is None:
-                    return None
-                prima_anual += t_hijo
-            else:
-                t_cony = obtener_tarifa_base(df_tarifas, plan, edad_titular, es_hijo=False)
-                t_hijo = obtener_tarifa_base(df_tarifas, plan, 10, es_hijo=True)
-                if t_cony is None or t_hijo is None:
-                    return None
-                prima_anual += t_cony + (dependientes - 1) * t_hijo
+    if dependientes == 0:
+        prima_anual = tarifa_titular
+        detalle_composicion = f"1 titular ({edad_titular} años)"
+    elif tiene_menor:
+        t_hijo = obtener_tarifa_base(df_tarifas, plan, 10, es_hijo=True)
+        if t_hijo is None:
+            return None
+        if dependientes == 1:
+            prima_anual = tarifa_titular + t_hijo
+            detalle_composicion = f"1 titular ({edad_titular} años) + 1 hijo menor (0–17 años)"
         else:
-            t_cony = obtener_tarifa_base(df_tarifas, plan, edad_titular, es_hijo=False)
-            if t_cony is None:
-                return None
-            prima_anual += t_cony
-            if dependientes > 1:
-                t_hijo_mayor = obtener_tarifa_base(df_tarifas, plan, 21, es_hijo=True)
-                if t_hijo_mayor is None:
-                    return None
-                prima_anual += (dependientes - 1) * t_hijo_mayor
+            num_hijos = dependientes - 1
+            prima_anual = (2 * tarifa_titular) + (num_hijos * t_hijo)
+            etiqueta_hijos = "1 hijo menor" if num_hijos == 1 else f"{num_hijos} hijos menores"
+            detalle_composicion = f"1 titular ({edad_titular} años) + 1 adulto de edad similar ({edad_titular} años) + {etiqueta_hijos} (0–17 años)"
+    else:
+        prima_anual = total_af * tarifa_titular
+        detalle_composicion = f"{total_af} afiliados de edad similar a la marcada ({edad_titular} años)"
 
     return {
         'prima_anual_base': prima_anual,
         'cuota_mensual_base': prima_anual / 12.0,
-        'es_estimado_familiar': es_estimado_familiar
+        'es_estimado_familiar': es_estimado_familiar,
+        'detalle_composicion': detalle_composicion
     }
 
 def enriquecer_y_ordenar_con_criterios(
@@ -487,11 +500,14 @@ def enriquecer_y_ordenar_con_criterios(
             'prima_anual_base': tarifa_info['prima_anual_base'] if tarifa_info else None,
             'cuota_mensual_base': tarifa_info['cuota_mensual_base'] if tarifa_info else None,
             'es_estimado_familiar': tarifa_info['es_estimado_familiar'] if tarifa_info else False,
+            'detalle_composicion': tarifa_info['detalle_composicion'] if tarifa_info else '',
             'clinicas_cubiertas': clin_info['cubiertas'],
             'clinicas_total': clin_info['total'],
             'cubre_todas_clinicas': clin_info['cubre_todas'],
+            'red_promedio': clin_info['red_promedio'],
             'cobertura_texto': clin_info['resumen_texto'],
             'clinicas_faltantes': clin_info['faltantes'],
+            'es_menor_red': False,
         })
 
     plan_ml_top1 = items[0] if items else None
@@ -574,6 +590,26 @@ def enriquecer_y_ordenar_con_criterios(
                 dif = item['dif_vs_top1']
                 signo = "+" if dif >= 0 else "-"
                 item['etiqueta_precio'] = f"{signo}S/ {abs(dif):,.2f}/mes frente a {plan_top1_nombre}"
+
+    # --- Desempate visual por menor nivel de Red (menor copago) entre planes elegibles ---
+    meta['hay_diferencia_red'] = False
+    meta['planes_menor_red'] = []
+    if clinicas_seleccionadas and df_red_clinicas is not None and ordenado:
+        max_cubiertas = max(x['clinicas_cubiertas'] for x in ordenado)
+        comparables = [
+            x for x in ordenado
+            if x['clinicas_cubiertas'] == max_cubiertas and x['red_promedio'] is not None
+        ]
+        if len(comparables) >= 2:
+            redes_vals = [x['red_promedio'] for x in comparables]
+            min_red = min(redes_vals)
+            max_red = max(redes_vals)
+            if min_red < max_red:
+                meta['hay_diferencia_red'] = True
+                for x in comparables:
+                    if abs(x['red_promedio'] - min_red) < 1e-9:
+                        x['es_menor_red'] = True
+                        meta['planes_menor_red'].append(x['plan'])
 
     return ordenado, meta
 
@@ -831,12 +867,16 @@ if menu == "🎯 Recomendador de Plan":
                         f"{op1['etiqueta_precio']}"
                         f"</p>"
                     )
+                badge_red_1 = (
+                    " <span style='background-color:#d4edda; color:#155724; padding:2px 8px; border-radius:6px; font-weight:bold; font-size:12px; margin-left:6px;'>⭐ Menor Red (menor copago)</span>"
+                    if op1.get('es_menor_red') else ""
+                )
                 bloque_clinica_1 = ""
                 if op1['cobertura_texto']:
                     bloque_clinica_1 = (
                         f"<p style='text-align:center; color:#1b4f72; font-size:13px; margin:8px 0 0 0; "
                         f"background-color:#d4effc; padding:6px 12px; border-radius:8px; display:inline-block;'>"
-                        f"{op1['cobertura_texto']}"
+                        f"{op1['cobertura_texto']}{badge_red_1}"
                         f"</p>"
                     )
 
@@ -873,12 +913,16 @@ if menu == "🎯 Recomendador de Plan":
                                 f"{op2['etiqueta_precio']}"
                                 f"</p>"
                             )
+                        badge_red_2 = (
+                            "<br><span style='background-color:#d4edda; color:#155724; padding:2px 8px; border-radius:6px; font-weight:bold; font-size:11px; display:inline-block; margin-top:4px;'>⭐ Menor Red (menor copago)</span>"
+                            if op2.get('es_menor_red') else ""
+                        )
                         clin_2 = ""
                         if op2['cobertura_texto']:
-                            clin_2 = f"<p style='text-align:center; color:#1b4f72; font-size:12px; margin:6px 0 0 0;'>{op2['cobertura_texto']}</p>"
+                            clin_2 = f"<p style='text-align:center; color:#1b4f72; font-size:12px; margin:6px 0 0 0;'>{op2['cobertura_texto']}{badge_red_2}</p>"
 
                         html_card_2 = (
-                            f"<div style='background-color:#f0f8ff; padding:20px; border-radius:12px; border:2px solid #87CEEB; min-height:205px; display:flex; flex-direction:column; justify-content:center;'>"
+                            f"<div style='background-color:#f0f8ff; padding:20px; border-radius:12px; border:2px solid #87CEEB; min-height:215px; display:flex; flex-direction:column; justify-content:center;'>"
                             f"<h3 style='text-align:center; color:#4682B4; margin-bottom:6px; font-size:17px;'>Segunda Opción</h3>"
                             f"<h2 style='text-align:center; color:#00BFFF; font-weight:bold; font-size:24px; line-height:1.2; padding:0 10px; margin:0;'>"
                             f"{op2['plan']}"
@@ -906,12 +950,16 @@ if menu == "🎯 Recomendador de Plan":
                                 f"{op3['etiqueta_precio']}"
                                 f"</p>"
                             )
+                        badge_red_3 = (
+                            "<br><span style='background-color:#d4edda; color:#155724; padding:2px 8px; border-radius:6px; font-weight:bold; font-size:11px; display:inline-block; margin-top:4px;'>⭐ Menor Red (menor copago)</span>"
+                            if op3.get('es_menor_red') else ""
+                        )
                         clin_3 = ""
                         if op3['cobertura_texto']:
-                            clin_3 = f"<p style='text-align:center; color:#1b4f72; font-size:12px; margin:6px 0 0 0;'>{op3['cobertura_texto']}</p>"
+                            clin_3 = f"<p style='text-align:center; color:#1b4f72; font-size:12px; margin:6px 0 0 0;'>{op3['cobertura_texto']}{badge_red_3}</p>"
 
                         html_card_3 = (
-                            f"<div style='background-color:#f8f9fa; padding:18px; border-radius:10px; border:1px solid #B0C4DE; min-height:205px; display:flex; flex-direction:column; justify-content:center;'>"
+                            f"<div style='background-color:#f8f9fa; padding:18px; border-radius:10px; border:1px solid #B0C4DE; min-height:215px; display:flex; flex-direction:column; justify-content:center;'>"
                             f"<h4 style='text-align:center; color:#708090; margin-bottom:6px; font-size:16px;'>Tercera Opción</h4>"
                             f"<h3 style='text-align:center; color:#4682B4; font-weight:bold; font-size:21px; line-height:1.2; padding:0 10px; margin:0;'>"
                             f"{op3['plan']}"
@@ -927,13 +975,19 @@ if menu == "🎯 Recomendador de Plan":
                         with col2:
                             st.markdown(html_card_3, unsafe_allow_html=True)
 
-                nota_estimacion = (
-                    "Para pólizas familiares (>1 afiliado) la referencia estima Cónyuge y/o Hijo(s); confirma las edades exactas en la Calculadora de Tarifas."
-                    if Numero_dependientes > 1
-                    else "Cálculo exacto según tarifario base anual ÷ 12."
-                )
-                st.caption(
-                    f"ℹ️ Valores expresados en **tarifa base referencial sin descuentos de campaña ni financiamiento**. {nota_estimacion}"
+                if meta.get('hay_diferencia_red') and meta.get('planes_menor_red'):
+                    planes_red_txt = ", ".join(meta['planes_menor_red'])
+                    st.info(
+                        f"⭐ **Ventaja de copago por nivel de Red:** Entre los planes elegibles para tu selección de clínicas, "
+                        f"**{planes_red_txt}** ofrece(n) el nivel de Red más bajo (menor copago por atención)."
+                    )
+
+                supuesto_txt = op1.get('detalle_composicion', f"{Numero_dependientes} afiliado(s)")
+                st.warning(
+                    f"⚠️ **Aviso referencial de tarifa base:** Los montos mostrados son únicamente una **tarifa base referencial** "
+                    f"(sin descuentos de campaña ni financiamiento) calculada en función a la edad marcada (**{supuesto_txt}**). "
+                    f"**No representan el precio real final**: si se incluye a un asegurado mayor (ej. padres) o de edad distinta, "
+                    f"el costo real variará. Confirma las edades exactas y campañas vigentes en la **Calculadora de Tarifas**."
                 )
 
                 with st.expander("📊 Ver comparativa completa de planes elegibles (afinidad, tarifa base y red de clínicas)"):
@@ -948,7 +1002,10 @@ if menu == "🎯 Recomendador de Plan":
                             'Diferencia / Estado': item['etiqueta_precio']
                         }
                         if clinicas_seleccionadas:
-                            fila['Cobertura Clínica(s)'] = item['cobertura_texto']
+                            etq_red = item['cobertura_texto']
+                            if item.get('es_menor_red'):
+                                etq_red += " · ⭐ Menor Red"
+                            fila['Cobertura Clínica(s)'] = etq_red
                         filas_comp.append(fila)
                     st.dataframe(pd.DataFrame(filas_comp), use_container_width=True, hide_index=True)
 
@@ -1334,6 +1391,6 @@ elif menu == "📚 Recursos":
 # Footer
 st.markdown("---")
 st.markdown(
-    "<div style='text-align:center; color:#666; font-size:12px; padding:20px;'>🏥 Sistema de Recomendación de Productos Integrales | Pacífico Salud<br><em>Versión 3.2 - Motor Predictivo ML Calibrado + Red de Clínicas + Tarifario Base Actualizado (Lima y Callao)</em></div>",
+    "<div style='text-align:center; color:#666; font-size:12px; padding:20px;'>🏥 Sistema de Recomendación de Productos Integrales | Pacífico Salud<br><em>Versión 3.3 - Motor Predictivo ML Calibrado + Red de Clínicas + Tarifario Base Actualizado (Lima y Callao)</em></div>",
     unsafe_allow_html=True
 )
