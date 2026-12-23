@@ -2,8 +2,9 @@
 """
 Aplicación Streamlit: Sistema de Recomendación y Cotización de Seguros Integrales (Lima Metropolitana).
 Integra el motor predictivo calibrado ('modelo_lima_granular.joblib') con validación normativa
-de continuidad, diferenciación por tarifa base ('tarifario_base.xlsx'), calculadora financiera
-de cuotas, campañas vigentes y recursos comerciales.
+de continuidad, filtro determinístico de red de clínicas ('Red de Cobertura_Clinicas.xlsx'),
+diferenciación por tarifa base ('tarifario_base.xlsx'), calculadora financiera de cuotas,
+campañas vigentes y recursos comerciales.
 """
 
 import os
@@ -49,7 +50,22 @@ if 'sexo_cliente' not in st.session_state:
 if 'presupuesto_mensual' not in st.session_state:
     st.session_state.presupuesto_mensual = 0.0
 
+if 'clinicas_preferidas' not in st.session_state:
+    st.session_state.clinicas_preferidas = []
+
 # ==================== CONSTANTES Y MOTOR PREDICTIVO ML ====================
+
+PLANES_CATALOGO = ['MINT', 'MNAC', 'MSLD', 'AM05', 'AM18', 'AM17', 'AM15']
+
+NOMBRES_COMERCIALES_PLAN = {
+    'MINT': 'Medicvida Internacional (MINT)',
+    'MNAC': 'Medicvida Nacional',
+    'MSLD': 'Multisalud',
+    'AM05': 'Red Preferente',
+    'AM18': 'Multisalud Base',
+    'AM17': 'Salud Esencial Plus',
+    'AM15': 'Salud Esencial',
+}
 
 DISTRITOS_LIMA_UI = [
     "San Isidro", "Miraflores", "Barranco",
@@ -188,22 +204,145 @@ def obtener_ranking_ml(edad, num_afiliados, tiene_hijo_menor, sexo, distrito_nor
 
     return validos, hubo_ajuste_edad
 
-# ==================== FUNCIONES AUXILIARES DE TARIFAS Y CAMPAÑAS ====================
+# ==================== CARGA Y LIMPIEZA DE TARIFAS, CLÍNICAS Y CAMPAÑAS ====================
 
 def cargar_tarifas():
-    """Carga las tarifas base anuales desde el archivo Excel."""
+    """
+    Carga las tarifas base anuales desde 'tarifario_base.xlsx'.
+    Compatible tanto con el formato actualizado ('Nombre alterno' + fila subencabezado 'Rango Edad')
+    como con el formato anterior ('RangoEtario').
+    """
     try:
-        df_tarifas = pd.read_excel('tarifario_base.xlsx')
-        if 'RangoEtario' not in df_tarifas.columns:
-            st.error("⚠️ Falta la columna 'RangoEtario' en el tarifario")
+        df_raw = pd.read_excel('tarifario_base.xlsx')
+        df_raw.columns = [str(c).strip() for c in df_raw.columns]
+
+        if 'RangoEtario' in df_raw.columns:
+            df_tarifas = df_raw.copy()
+        else:
+            primera_col = df_raw.columns[0]
+            df_tarifas = df_raw.rename(columns={primera_col: 'RangoEtario'}).copy()
+            # Detectar y eliminar fila subencabezado de nombres comerciales ('Rango Edad')
+            if not df_tarifas.empty:
+                primer_val = normalizar_texto(df_tarifas['RangoEtario'].iloc[0])
+                if 'RANGO' in primer_val and 'EDAD' in primer_val:
+                    df_tarifas = df_tarifas.iloc[1:].reset_index(drop=True)
+
+        df_tarifas['RangoEtario'] = df_tarifas['RangoEtario'].astype(str).str.strip()
+        df_tarifas = df_tarifas[df_tarifas['RangoEtario'].notna() & (df_tarifas['RangoEtario'] != '') & (df_tarifas['RangoEtario'].str.lower() != 'nan')].copy()
+
+        for col in df_tarifas.columns:
+            if col != 'RangoEtario':
+                df_tarifas[col] = pd.to_numeric(df_tarifas[col], errors='coerce')
+
+        planes_encontrados = [c for c in df_tarifas.columns if c in PLANES_CATALOGO]
+        if not planes_encontrados:
+            st.error("⚠️ El archivo 'tarifario_base.xlsx' no contiene columnas de planes válidas (MINT, MNAC, MSLD, AM05, AM18, AM17, AM15).")
             return None
-        return df_tarifas
+
+        return df_tarifas.reset_index(drop=True)
     except FileNotFoundError:
         st.error("⚠️ No se encontró el archivo 'tarifario_base.xlsx'")
         return None
     except Exception as e:
         st.error(f"⚠️ Error al cargar tarifas: {str(e)}")
         return None
+
+def buscar_archivo_red_clinicas():
+    """Localiza el Excel de cobertura de clínicas (con espacios o guiones bajos)."""
+    candidatos = [
+        "Red de Cobertura_Clinicas.xlsx",
+        "Red_de_Cobertura_Clinicas.xlsx",
+        "red_cobertura_clinicas.xlsx"
+    ]
+    for ruta in candidatos:
+        if os.path.exists(ruta):
+            return ruta
+    return None
+
+def cargar_red_clinicas():
+    """
+    Carga la matriz de cobertura por clínica desde 'Red de Cobertura_Clinicas.xlsx'.
+    Retorna un DataFrame limpio con columna 'Clinica' y una columna por cada código de plan.
+    """
+    ruta = buscar_archivo_red_clinicas()
+    if not ruta:
+        return None
+    try:
+        df_raw = pd.read_excel(ruta)
+        df_raw.columns = [str(c).strip() for c in df_raw.columns]
+        primera_col = df_raw.columns[0]
+        df_red = df_raw.rename(columns={primera_col: 'Clinica'}).copy()
+
+        # Eliminar fila subencabezado de nombres comerciales ('Clínica / Centro Médico')
+        if not df_red.empty:
+            primer_val = normalizar_texto(df_red['Clinica'].iloc[0])
+            if 'CLINICA' in primer_val and 'CENTRO' in primer_val:
+                df_red = df_red.iloc[1:].reset_index(drop=True)
+
+        df_red['Clinica'] = df_red['Clinica'].astype(str).str.strip()
+        df_red = df_red[df_red['Clinica'].notna() & (df_red['Clinica'] != '') & (df_red['Clinica'].str.lower() != 'nan')].copy()
+
+        for col in df_red.columns:
+            if col != 'Clinica':
+                df_red[col] = df_red[col].fillna('-').astype(str).str.strip()
+
+        return df_red.reset_index(drop=True)
+    except Exception as e:
+        st.warning(f"⚠️ No se pudo leer la red de clínicas: {str(e)}")
+        return None
+
+def evaluar_cobertura_clinicas(plan, clinicas_seleccionadas, df_red_clinicas):
+    """
+    Evalúa cuántas de las clínicas seleccionadas cubre un plan y en qué nivel de Red (1 a 8).
+    """
+    if not clinicas_seleccionadas or df_red_clinicas is None or plan not in df_red_clinicas.columns:
+        return {
+            'cubiertas': 0,
+            'total': len(clinicas_seleccionadas) if clinicas_seleccionadas else 0,
+            'cubre_todas': True,
+            'detalle_redes': [],
+            'faltantes': [],
+            'resumen_texto': ''
+        }
+
+    sub = df_red_clinicas[df_red_clinicas['Clinica'].isin(clinicas_seleccionadas)]
+    mapa_red = dict(zip(sub['Clinica'], sub[plan]))
+
+    detalle_redes = []
+    faltantes = []
+    for clin in clinicas_seleccionadas:
+        red_val = str(mapa_red.get(clin, '-')).strip()
+        if red_val not in ('-', '', 'nan', 'None'):
+            detalle_redes.append((clin, red_val))
+        else:
+            faltantes.append(clin)
+
+    total = len(clinicas_seleccionadas)
+    cubiertas = len(detalle_redes)
+    cubre_todas = (cubiertas == total)
+
+    if total == 1:
+        if cubre_todas:
+            resumen = f"🏥 {detalle_redes[0][0]}: {detalle_redes[0][1]}"
+        else:
+            resumen = f"❌ No cubre {faltantes[0]}"
+    else:
+        partes = [f"{c} ({r})" for c, r in detalle_redes]
+        if cubre_todas:
+            resumen = f"🏥 {cubiertas}/{total} cubiertas: " + " · ".join(partes)
+        elif cubiertas > 0:
+            resumen = f"⚠️ {cubiertas}/{total} cubiertas: " + " · ".join(partes)
+        else:
+            resumen = f"❌ No cubre ninguna de las {total} clínicas elegidas"
+
+    return {
+        'cubiertas': cubiertas,
+        'total': total,
+        'cubre_todas': cubre_todas,
+        'detalle_redes': detalle_redes,
+        'faltantes': faltantes,
+        'resumen_texto': resumen
+    }
 
 def cargar_campanas():
     """Carga las campañas activas desde archivo Excel o retorna campañas por defecto."""
@@ -319,46 +458,92 @@ def estimar_tarifa_base_recomendador(df_tarifas, plan, edad_titular, num_afiliad
         'es_estimado_familiar': es_estimado_familiar
     }
 
-def enriquecer_y_ordenar_con_tarifario(ranking_valido, df_tarifas, edad, num_afiliados, tiene_hijo_menor, presupuesto_mensual=0.0):
+def enriquecer_y_ordenar_con_criterios(
+    ranking_valido,
+    df_tarifas,
+    df_red_clinicas,
+    edad,
+    num_afiliados,
+    tiene_hijo_menor,
+    clinicas_seleccionadas=None,
+    presupuesto_mensual=0.0
+):
     """
-    Adjunta la tarifa base (sin campañas) a cada plan válido del ranking ML.
-    Si el asesor ingresa un presupuesto > 0, prioriza los planes que caben en ese presupuesto
-    respetando su orden de afinidad ML (sin alterar los porcentajes de afinidad).
+    Aplica las capas determinísticas sobre el ranking ML (sin alterar los porcentajes de afinidad):
+    1. Cobertura de clínica(s) preferida(s) desde 'Red de Cobertura_Clinicas.xlsx'.
+    2. Tarifa base referencial (sin campañas) y filtro opcional de presupuesto desde 'tarifario_base.xlsx'.
     """
+    clinicas_seleccionadas = clinicas_seleccionadas or []
+
     items = []
     for plan_cod, score in ranking_valido:
         tarifa_info = estimar_tarifa_base_recomendador(
             df_tarifas, plan_cod, edad, num_afiliados, tiene_hijo_menor
         )
+        clin_info = evaluar_cobertura_clinicas(plan_cod, clinicas_seleccionadas, df_red_clinicas)
         items.append({
             'plan': plan_cod,
             'afinidad': score,
             'prima_anual_base': tarifa_info['prima_anual_base'] if tarifa_info else None,
             'cuota_mensual_base': tarifa_info['cuota_mensual_base'] if tarifa_info else None,
             'es_estimado_familiar': tarifa_info['es_estimado_familiar'] if tarifa_info else False,
+            'clinicas_cubiertas': clin_info['cubiertas'],
+            'clinicas_total': clin_info['total'],
+            'cubre_todas_clinicas': clin_info['cubre_todas'],
+            'cobertura_texto': clin_info['resumen_texto'],
+            'clinicas_faltantes': clin_info['faltantes'],
         })
 
     plan_ml_top1 = items[0] if items else None
-    hubo_ajuste_presupuesto = False
-    ninguno_en_presupuesto = False
+    meta = {
+        'plan_ml_top1': plan_ml_top1,
+        'hubo_filtro_clinica': False,
+        'ninguno_cubre_todas': False,
+        'planes_descartados_clinica': [],
+        'hubo_ajuste_presupuesto': False,
+        'ninguno_en_presupuesto': False,
+        'plan_post_clinica_top1': plan_ml_top1,
+    }
 
-    if presupuesto_mensual and presupuesto_mensual > 0 and any(x['cuota_mensual_base'] is not None for x in items):
+    # --- Capa 1: Filtro determinístico de clínica(s) preferida(s) ---
+    if clinicas_seleccionadas and df_red_clinicas is not None:
+        con_todas = [x for x in items if x['cubre_todas_clinicas']]
+        descartados = [x['plan'] for x in items if not x['cubre_todas_clinicas']]
+        if con_todas:
+            pool = con_todas
+            meta['planes_descartados_clinica'] = descartados
+            if plan_ml_top1 and pool[0]['plan'] != plan_ml_top1['plan']:
+                meta['hubo_filtro_clinica'] = True
+        else:
+            # Ningún plan cubre la combinación exacta: prioriza mayor cobertura parcial y luego afinidad
+            pool = sorted(items, key=lambda d: (-d['clinicas_cubiertas'], -d['afinidad']))
+            meta['ninguno_cubre_todas'] = True
+            if plan_ml_top1 and pool[0]['plan'] != plan_ml_top1['plan']:
+                meta['hubo_filtro_clinica'] = True
+    else:
+        pool = list(items)
+
+    meta['plan_post_clinica_top1'] = pool[0] if pool else None
+
+    # --- Capa 2: Ordenamiento opcional por presupuesto mensual base ---
+    if presupuesto_mensual and presupuesto_mensual > 0 and any(x['cuota_mensual_base'] is not None for x in pool):
         dentro = [
-            x for x in items
+            x for x in pool
             if x['cuota_mensual_base'] is not None and x['cuota_mensual_base'] <= presupuesto_mensual
         ]
         fuera = sorted(
-            [x for x in items if x['cuota_mensual_base'] is not None and x['cuota_mensual_base'] > presupuesto_mensual],
+            [x for x in pool if x['cuota_mensual_base'] is not None and x['cuota_mensual_base'] > presupuesto_mensual],
             key=lambda d: (d['cuota_mensual_base'] - presupuesto_mensual, -d['afinidad'])
         )
-        sin_tarifa = [x for x in items if x['cuota_mensual_base'] is None]
+        sin_tarifa = [x for x in pool if x['cuota_mensual_base'] is None]
         ordenado = dentro + fuera + sin_tarifa
-        ninguno_en_presupuesto = (len(dentro) == 0)
-        if ordenado and plan_ml_top1 and ordenado[0]['plan'] != plan_ml_top1['plan']:
-            hubo_ajuste_presupuesto = True
+        meta['ninguno_en_presupuesto'] = (len(dentro) == 0)
+        if ordenado and meta['plan_post_clinica_top1'] and ordenado[0]['plan'] != meta['plan_post_clinica_top1']['plan']:
+            meta['hubo_ajuste_presupuesto'] = True
     else:
-        ordenado = list(items)
+        ordenado = list(pool)
 
+    # --- Etiquetas de diferencia de precio frente al #1 final ---
     cuota_top1 = ordenado[0]['cuota_mensual_base'] if ordenado else None
     plan_top1_nombre = ordenado[0]['plan'] if ordenado else ""
 
@@ -390,7 +575,7 @@ def enriquecer_y_ordenar_con_tarifario(ranking_valido, df_tarifas, edad, num_afi
                 signo = "+" if dif >= 0 else "-"
                 item['etiqueta_precio'] = f"{signo}S/ {abs(dif):,.2f}/mes frente a {plan_top1_nombre}"
 
-    return ordenado, hubo_ajuste_presupuesto, ninguno_en_presupuesto, plan_ml_top1
+    return ordenado, meta
 
 def aplicar_descuento_campana(df_campanas, plan, tarifa_base, tiene_continuidad):
     """Aplica descuento de campaña vigente según continuidad."""
@@ -443,12 +628,7 @@ def mostrar_pdf(archivo_pdf):
     try:
         with open(archivo_pdf, "rb") as f:
             base64_pdf = base64.b64encode(f.read()).decode('utf-8')
-        pdf_display = f"""
-        <embed src="data:application/pdf;base64,{base64_pdf}"
-               width="100%"
-               height="600"
-               type="application/pdf">
-        """
+        pdf_display = f"<embed src='data:application/pdf;base64,{base64_pdf}' width='100%' height='600' type='application/pdf'>"
         st.markdown(pdf_display, unsafe_allow_html=True)
         return True
     except Exception as e:
@@ -479,17 +659,14 @@ if os.path.exists("pacifico.png"):
     st.image("pacifico.png", width=200)
 else:
     st.markdown(
-        """
-        <div style="text-align:center; background-color:#00BFFF; color:white; padding:20px; border-radius:10px; margin-bottom:20px;">
-            <h2>🏥 PACÍFICO SEGUROS</h2>
-        </div>
-        """,
+        "<div style='text-align:center; background-color:#00BFFF; color:white; padding:20px; border-radius:10px; margin-bottom:20px;'><h2>🏥 PACÍFICO SEGUROS</h2></div>",
         unsafe_allow_html=True
     )
 
 st.title("Sistema de recomendación productos integrales")
 
 df_tarifas = cargar_tarifas()
+df_red_clinicas = cargar_red_clinicas()
 df_campanas = cargar_campanas()
 
 # ==================== MENÚ DE NAVEGACIÓN ====================
@@ -551,7 +728,23 @@ if menu == "🎯 Recomendador de Plan":
     Tiene_Hijo_Menor = st.sidebar.selectbox("¿Incluye hijo menor de edad?", ["No", "Si"])
 
     st.sidebar.markdown("---")
-    st.sidebar.subheader("💵 Filtro Opcional de Presupuesto")
+    st.sidebar.subheader("🏥 Criterios Opcionales de Desempate")
+
+    clinicas_seleccionadas = []
+    if df_red_clinicas is not None:
+        lista_clinicas = sorted(df_red_clinicas['Clinica'].unique().tolist())
+        default_clin = [c for c in st.session_state.clinicas_preferidas if c in lista_clinicas]
+        clinicas_seleccionadas = st.sidebar.multiselect(
+            "Clínica(s) de preferencia",
+            options=lista_clinicas,
+            default=default_clin,
+            placeholder="Opcional: escribe para buscar clínica...",
+            help="Filtra automáticamente los planes que cubren las clínicas donde el cliente desea atenderse y muestra su nivel de Red (1 a 8)."
+        )
+        st.session_state.clinicas_preferidas = clinicas_seleccionadas
+    else:
+        st.sidebar.caption("ℹ️ Sube 'Red de Cobertura_Clinicas.xlsx' al repositorio para activar el filtro por clínica.")
+
     presupuesto_mensual = st.sidebar.number_input(
         "Presupuesto mensual base máx. (S/)",
         min_value=0.0,
@@ -572,15 +765,15 @@ if menu == "🎯 Recomendador de Plan":
                     Edad, Numero_dependientes, Tiene_Hijo_Menor, Sexo, Distrito, tiene_continuidad
                 )
 
-                ranking_final, hubo_ajuste_presupuesto, ninguno_en_presupuesto, plan_ml_top1 = (
-                    enriquecer_y_ordenar_con_tarifario(
-                        ranking_valido,
-                        df_tarifas,
-                        Edad,
-                        Numero_dependientes,
-                        Tiene_Hijo_Menor,
-                        presupuesto_mensual=presupuesto_mensual
-                    )
+                ranking_final, meta = enriquecer_y_ordenar_con_criterios(
+                    ranking_valido,
+                    df_tarifas,
+                    df_red_clinicas,
+                    Edad,
+                    Numero_dependientes,
+                    Tiene_Hijo_Menor,
+                    clinicas_seleccionadas=clinicas_seleccionadas,
+                    presupuesto_mensual=presupuesto_mensual
                 )
 
                 op1 = ranking_final[0]
@@ -595,26 +788,34 @@ if menu == "🎯 Recomendador de Plan":
                         f"⚠️ Por restricción normativa sin continuidad ({Edad} años), se descartaron planes con tope de 60 años y se ajustó la sugerencia."
                     )
 
-                if presupuesto_mensual > 0:
-                    if ninguno_en_presupuesto:
+                if clinicas_seleccionadas and df_red_clinicas is not None:
+                    if meta['ninguno_cubre_todas']:
                         st.warning(
-                            f"⚠️ Ningún plan válido calza en S/ {presupuesto_mensual:,.2f}/mes (tarifa base). Se priorizó **{plan}**, la opción más cercana al presupuesto."
+                            "⚠️ Ningún plan válido cubre simultáneamente todas las clínicas seleccionadas. "
+                            f"Se priorizó **{plan}** por cubrir la mayor cantidad ({op1['clinicas_cubiertas']}/{op1['clinicas_total']})."
                         )
-                    elif hubo_ajuste_presupuesto and plan_ml_top1 is not None:
-                        cuota_orig = plan_ml_top1['cuota_mensual_base']
-                        cuota_orig_txt = f" (S/ {cuota_orig:,.2f}/mes)" if cuota_orig is not None else ""
+                    elif meta['planes_descartados_clinica']:
+                        descartados_txt = ", ".join(meta['planes_descartados_clinica'])
+                        st.info(
+                            f"🏥 **Filtro de Red de Clínicas activo:** Se descartaron los planes sin cobertura para tu selección ({descartados_txt}). "
+                            f"Quedan **{len(ranking_final)} plan(es)** que cubren el 100% de las clínicas elegidas."
+                        )
+
+                if presupuesto_mensual > 0:
+                    if meta['ninguno_en_presupuesto']:
+                        st.warning(
+                            f"⚠️ Ningún plan elegible calza en S/ {presupuesto_mensual:,.2f}/mes (tarifa base). Se priorizó **{plan}**, la opción más cercana al presupuesto."
+                        )
+                    elif meta['hubo_ajuste_presupuesto'] and meta['plan_post_clinica_top1'] is not None:
+                        orig = meta['plan_post_clinica_top1']
+                        cuota_orig_txt = f" (S/ {orig['cuota_mensual_base']:,.2f}/mes)" if orig['cuota_mensual_base'] is not None else ""
                         st.info(
                             f"💵 **Desempate por presupuesto (S/ {presupuesto_mensual:,.2f}/mes):** Se priorizó **{plan}** por encajar en el monto indicado. "
-                            f"Sin límite de presupuesto, la 1ra opción por perfil era **{plan_ml_top1['plan']}**{cuota_orig_txt}."
+                            f"Sin límite de presupuesto, la 1ra opción elegible era **{orig['plan']}**{cuota_orig_txt}."
                         )
 
                 st.session_state.plan_recomendado = plan
                 st.session_state.recomendacion_generada = True
-
-                nombres_planes = {
-                    'MNAC': 'MNAC', 'MSLD': 'MSLD', 'AM15': 'AM15',
-                    'AM17': 'AM17', 'AM05': 'AM05', 'AM18': 'AM18', 'MINT': 'MINT'
-                }
 
                 st.success("✅ Recomendación generada exitosamente")
 
@@ -630,76 +831,101 @@ if menu == "🎯 Recomendador de Plan":
                         f"{op1['etiqueta_precio']}"
                         f"</p>"
                     )
+                bloque_clinica_1 = ""
+                if op1['cobertura_texto']:
+                    bloque_clinica_1 = (
+                        f"<p style='text-align:center; color:#1b4f72; font-size:13px; margin:8px 0 0 0; "
+                        f"background-color:#d4effc; padding:6px 12px; border-radius:8px; display:inline-block;'>"
+                        f"{op1['cobertura_texto']}"
+                        f"</p>"
+                    )
 
                 html_card_1 = (
-                    f"<div style='background-color:#e6f7ff; padding:28px; border-radius:15px; margin-bottom:20px; border:3px solid #00BFFF;'>"
-                    f"<h1 style='text-align:center; color:#00BFFF; font-weight:bold; text-shadow: 2px 2px 4px #aaa; margin-bottom:10px;'>"
-                    f"🎯 PLAN RECOMENDADO: {nombres_planes.get(plan, plan)}"
+                    f"<div style='background-color:#e6f7ff; padding:26px; border-radius:15px; margin-bottom:20px; border:3px solid #00BFFF; text-align:center;'>"
+                    f"<h1 style='text-align:center; color:#00BFFF; font-weight:bold; text-shadow: 2px 2px 4px #aaa; margin-bottom:4px;'>"
+                    f"🎯 PLAN RECOMENDADO: {plan}"
                     f"</h1>"
-                    f"<p style='text-align:center; color:#0080ff; font-size:16px; margin-top:10px; margin-bottom:6px;'>"
+                    f"<p style='text-align:center; color:#4a5568; font-size:14px; margin:0 0 8px 0;'>"
+                    f"{NOMBRES_COMERCIALES_PLAN.get(plan, plan)}"
+                    f"</p>"
+                    f"<p style='text-align:center; color:#0080ff; font-size:16px; margin:6px 0;'>"
                     f"Índice de afinidad estimado para este perfil: <strong>{score_1*100:.1f}%</strong>"
                     f"</p>"
                     f"{bloque_precio_1}"
+                    f"{bloque_clinica_1}"
                     f"</div>"
                 )
                 st.markdown(html_card_1, unsafe_allow_html=True)
 
-                st.markdown("### 🔄 Opciones Alternativas")
-                col1, col2 = st.columns(2)
+                if op2 or op3:
+                    st.markdown("### 🔄 Opciones Alternativas")
+                    col1, col2 = st.columns(2)
 
-                if op2:
-                    precio_2 = ""
-                    if op2['cuota_mensual_base'] is not None:
-                        precio_2 = (
-                            f"<p style='text-align:center; color:#004d66; font-size:15px; margin:6px 0 2px 0;'>"
-                            f"<strong>S/ {op2['cuota_mensual_base']:,.2f}/mes</strong> "
-                            f"<span style='font-size:12px; color:#666;'>(base ref.)</span>"
-                            f"</p>"
-                            f"<p style='text-align:center; color:#2c5282; font-size:12px; margin:0;'>"
-                            f"{op2['etiqueta_precio']}"
-                            f"</p>"
-                        )
-                    html_card_2 = (
-                        f"<div style='background-color:#f0f8ff; padding:20px; border-radius:12px; border:2px solid #87CEEB; min-height:195px; display:flex; flex-direction:column; justify-content:center;'>"
-                        f"<h3 style='text-align:center; color:#4682B4; margin-bottom:8px; font-size:18px;'>Segunda Opción</h3>"
-                        f"<h2 style='text-align:center; color:#00BFFF; font-weight:bold; font-size:24px; line-height:1.2; padding:0 10px; margin:0;'>"
-                        f"{nombres_planes.get(op2['plan'], op2['plan'])}"
-                        f"</h2>"
-                        f"<p style='text-align:center; color:#666; font-size:14px; margin:8px 0 2px 0;'>"
-                        f"Afinidad: <strong>{op2['afinidad']*100:.1f}%</strong>"
-                        f"</p>"
-                        f"{precio_2}"
-                        f"</div>"
-                    )
-                    with col1:
-                        st.markdown(html_card_2, unsafe_allow_html=True)
+                    if op2:
+                        precio_2 = ""
+                        if op2['cuota_mensual_base'] is not None:
+                            precio_2 = (
+                                f"<p style='text-align:center; color:#004d66; font-size:15px; margin:6px 0 2px 0;'>"
+                                f"<strong>S/ {op2['cuota_mensual_base']:,.2f}/mes</strong> "
+                                f"<span style='font-size:12px; color:#666;'>(base ref.)</span>"
+                                f"</p>"
+                                f"<p style='text-align:center; color:#2c5282; font-size:12px; margin:0;'>"
+                                f"{op2['etiqueta_precio']}"
+                                f"</p>"
+                            )
+                        clin_2 = ""
+                        if op2['cobertura_texto']:
+                            clin_2 = f"<p style='text-align:center; color:#1b4f72; font-size:12px; margin:6px 0 0 0;'>{op2['cobertura_texto']}</p>"
 
-                if op3:
-                    precio_3 = ""
-                    if op3['cuota_mensual_base'] is not None:
-                        precio_3 = (
-                            f"<p style='text-align:center; color:#004d66; font-size:14px; margin:6px 0 2px 0;'>"
-                            f"<strong>S/ {op3['cuota_mensual_base']:,.2f}/mes</strong> "
-                            f"<span style='font-size:12px; color:#666;'>(base ref.)</span>"
+                        html_card_2 = (
+                            f"<div style='background-color:#f0f8ff; padding:20px; border-radius:12px; border:2px solid #87CEEB; min-height:205px; display:flex; flex-direction:column; justify-content:center;'>"
+                            f"<h3 style='text-align:center; color:#4682B4; margin-bottom:6px; font-size:17px;'>Segunda Opción</h3>"
+                            f"<h2 style='text-align:center; color:#00BFFF; font-weight:bold; font-size:24px; line-height:1.2; padding:0 10px; margin:0;'>"
+                            f"{op2['plan']}"
+                            f"</h2>"
+                            f"<p style='text-align:center; color:#666; font-size:12px; margin:2px 0 4px 0;'>{NOMBRES_COMERCIALES_PLAN.get(op2['plan'], op2['plan'])}</p>"
+                            f"<p style='text-align:center; color:#555; font-size:14px; margin:4px 0 2px 0;'>"
+                            f"Afinidad: <strong>{op2['afinidad']*100:.1f}%</strong>"
                             f"</p>"
-                            f"<p style='text-align:center; color:#4a5568; font-size:12px; margin:0;'>"
-                            f"{op3['etiqueta_precio']}"
-                            f"</p>"
+                            f"{precio_2}"
+                            f"{clin_2}"
+                            f"</div>"
                         )
-                    html_card_3 = (
-                        f"<div style='background-color:#f8f9fa; padding:18px; border-radius:10px; border:1px solid #B0C4DE; min-height:195px; display:flex; flex-direction:column; justify-content:center;'>"
-                        f"<h4 style='text-align:center; color:#708090; margin-bottom:8px; font-size:16px;'>Tercera Opción</h4>"
-                        f"<h3 style='text-align:center; color:#4682B4; font-weight:bold; font-size:20px; line-height:1.2; padding:0 10px; margin:0;'>"
-                        f"{nombres_planes.get(op3['plan'], op3['plan'])}"
-                        f"</h3>"
-                        f"<p style='text-align:center; color:#888; font-size:13px; margin:8px 0 2px 0;'>"
-                        f"Afinidad: <strong>{op3['afinidad']*100:.1f}%</strong>"
-                        f"</p>"
-                        f"{precio_3}"
-                        f"</div>"
-                    )
-                    with col2:
-                        st.markdown(html_card_3, unsafe_allow_html=True)
+                        with col1:
+                            st.markdown(html_card_2, unsafe_allow_html=True)
+
+                    if op3:
+                        precio_3 = ""
+                        if op3['cuota_mensual_base'] is not None:
+                            precio_3 = (
+                                f"<p style='text-align:center; color:#004d66; font-size:14px; margin:6px 0 2px 0;'>"
+                                f"<strong>S/ {op3['cuota_mensual_base']:,.2f}/mes</strong> "
+                                f"<span style='font-size:12px; color:#666;'>(base ref.)</span>"
+                                f"</p>"
+                                f"<p style='text-align:center; color:#4a5568; font-size:12px; margin:0;'>"
+                                f"{op3['etiqueta_precio']}"
+                                f"</p>"
+                            )
+                        clin_3 = ""
+                        if op3['cobertura_texto']:
+                            clin_3 = f"<p style='text-align:center; color:#1b4f72; font-size:12px; margin:6px 0 0 0;'>{op3['cobertura_texto']}</p>"
+
+                        html_card_3 = (
+                            f"<div style='background-color:#f8f9fa; padding:18px; border-radius:10px; border:1px solid #B0C4DE; min-height:205px; display:flex; flex-direction:column; justify-content:center;'>"
+                            f"<h4 style='text-align:center; color:#708090; margin-bottom:6px; font-size:16px;'>Tercera Opción</h4>"
+                            f"<h3 style='text-align:center; color:#4682B4; font-weight:bold; font-size:21px; line-height:1.2; padding:0 10px; margin:0;'>"
+                            f"{op3['plan']}"
+                            f"</h3>"
+                            f"<p style='text-align:center; color:#777; font-size:12px; margin:2px 0 4px 0;'>{NOMBRES_COMERCIALES_PLAN.get(op3['plan'], op3['plan'])}</p>"
+                            f"<p style='text-align:center; color:#666; font-size:13px; margin:4px 0 2px 0;'>"
+                            f"Afinidad: <strong>{op3['afinidad']*100:.1f}%</strong>"
+                            f"</p>"
+                            f"{precio_3}"
+                            f"{clin_3}"
+                            f"</div>"
+                        )
+                        with col2:
+                            st.markdown(html_card_3, unsafe_allow_html=True)
 
                 nota_estimacion = (
                     "Para pólizas familiares (>1 afiliado) la referencia estima Cónyuge y/o Hijo(s); confirma las edades exactas en la Calculadora de Tarifas."
@@ -710,16 +936,20 @@ if menu == "🎯 Recomendador de Plan":
                     f"ℹ️ Valores expresados en **tarifa base referencial sin descuentos de campaña ni financiamiento**. {nota_estimacion}"
                 )
 
-                with st.expander("📊 Ver comparativa completa de afinidad y tarifa base (todos los planes válidos)"):
+                with st.expander("📊 Ver comparativa completa de planes elegibles (afinidad, tarifa base y red de clínicas)"):
                     filas_comp = []
                     for item in ranking_final:
-                        filas_comp.append({
+                        fila = {
                             'Plan': item['plan'],
+                            'Nombre Comercial': NOMBRES_COMERCIALES_PLAN.get(item['plan'], item['plan']),
                             'Afinidad ML': f"{item['afinidad']*100:.1f}%",
                             'Prima Anual Base': f"S/ {item['prima_anual_base']:,.2f}" if item['prima_anual_base'] is not None else "N/D",
                             'Ref. Mensual Base (÷12)': f"S/ {item['cuota_mensual_base']:,.2f}" if item['cuota_mensual_base'] is not None else "N/D",
                             'Diferencia / Estado': item['etiqueta_precio']
-                        })
+                        }
+                        if clinicas_seleccionadas:
+                            fila['Cobertura Clínica(s)'] = item['cobertura_texto']
+                        filas_comp.append(fila)
                     st.dataframe(pd.DataFrame(filas_comp), use_container_width=True, hide_index=True)
 
                 st.markdown("---")
@@ -737,44 +967,34 @@ if menu == "🎯 Recomendador de Plan":
                     st.info(f"**Continuidad:** {continuidad_icon} {tiene_continuidad}")
 
                 st.markdown(
-                    """
-                    <div style="background-color:#d1ecf1; padding:20px; border-radius:10px; border-left:5px solid #0c5460; margin:20px 0;">
-                        <h4 style='color:#0c5460; margin-bottom:10px;'>💰 ¿Listo para cotizar?</h4>
-                        <p style='color:#0c5460; margin:0;'>
-                            Los datos del cliente ya están cargados.
-                            Ve a la <strong>Calculadora de Tarifas</strong> para aplicar campañas vigentes, edades exactas y fraccionamiento.
-                        </p>
-                    </div>
-                    """,
+                    "<div style='background-color:#d1ecf1; padding:20px; border-radius:10px; border-left:5px solid #0c5460; margin:20px 0;'>"
+                    "<h4 style='color:#0c5460; margin-bottom:10px;'>💰 ¿Listo para cotizar?</h4>"
+                    "<p style='color:#0c5460; margin:0;'>Los datos del cliente ya están cargados. Ve a la <strong>Calculadora de Tarifas</strong> para aplicar campañas vigentes, edades exactas y fraccionamiento.</p>"
+                    "</div>",
                     unsafe_allow_html=True
                 )
 
                 st.markdown("### 🎯 Siguiente Paso")
                 st.markdown(
-                    """
-                    <div style="text-align:center; margin:30px 0; padding:20px; background-color:#f0f8ff; border-radius:10px;">
-                        <p style="font-size:18px; margin-bottom:20px; color:#333;">No olvides registrar esta gestión</p>
-                        <a href="https://pacificocia-my.sharepoint.com/:f:/g/personal/mcamino_pacifico_com_pe/EoKRHieZhB9LkpJa6tCqClYBrvHnM6LK_nUkumbFrnALug?e=utUJBJ" target="_blank">
-                            <button style="background-color:#28a745; color:white; padding:15px 30px; font-size:18px; border:none; border-radius:10px; cursor:pointer; box-shadow:0 4px 8px rgba(40,167,69,0.3);">
-                                📝 Registrar Gestión
-                            </button>
-                        </a>
-                    </div>
-                    """,
+                    "<div style='text-align:center; margin:30px 0; padding:20px; background-color:#f0f8ff; border-radius:10px;'>"
+                    "<p style='font-size:18px; margin-bottom:20px; color:#333;'>No olvides registrar esta gestión</p>"
+                    "<a href='https://pacificocia-my.sharepoint.com/:f:/g/personal/mcamino_pacifico_com_pe/EoKRHieZhB9LkpJa6tCqClYBrvHnM6LK_nUkumbFrnALug?e=utUJBJ' target='_blank'>"
+                    "<button style='background-color:#28a745; color:white; padding:15px 30px; font-size:18px; border:none; border-radius:10px; cursor:pointer; box-shadow:0 4px 8px rgba(40,167,69,0.3);'>📝 Registrar Gestión</button>"
+                    "</a></div>",
                     unsafe_allow_html=True
                 )
     else:
         st.markdown("### 👋 Bienvenido al Sistema de Recomendación")
-        st.write("Este sistema utiliza Machine Learning calibrado sobre la cartera de Lima Metropolitana y Callao, complementado con el tarifario base para diferenciar los planes sugeridos.")
+        st.write("Este sistema utiliza Machine Learning calibrado sobre la cartera de Lima Metropolitana y Callao, complementado con la red de clínicas y el tarifario base para diferenciar los planes sugeridos.")
 
         st.markdown("#### 📋 Instrucciones:")
         st.write("""
 1. **Completa la información** del cliente en el panel lateral
 2. **Indica si tiene continuidad** (viene de otro seguro)
-3. *(Opcional)* **Ingresa un presupuesto mensual base** si el cliente mencionó un tope de pago
-4. **Haz clic en 'Generar Recomendación'** para obtener la terna sugerida con su diferencia de tarifa base
-5. **Ve a la Calculadora de Tarifas** para cotizar con edades exactas y campañas vigentes
-6. **Registra la gestión** según el resultado de la propuesta
+3. *(Opcional)* **Selecciona una o más clínicas de preferencia** para filtrar automáticamente los planes que la cubren y ver su nivel de Red
+4. *(Opcional)* **Ingresa un presupuesto mensual base** si el cliente mencionó un tope de pago
+5. **Haz clic en 'Generar Recomendación'** para obtener la terna sugerida con su diferencia de tarifa base
+6. **Ve a la Calculadora de Tarifas** para cotizar con edades exactas y campañas vigentes
         """)
 
         st.markdown("#### ℹ️ Sobre la Continuidad:")
@@ -1034,7 +1254,7 @@ elif menu == "📊 Campañas Vigentes":
 elif menu == "📚 Recursos":
     st.header("📚 Recursos para Asesores")
 
-    tab1, tab2, tab3 = st.tabs(["📄 Cartilla Comparativa", "💡 Guía de Venta", "📊 Validaciones"])
+    tab1, tab2, tab3, tab4 = st.tabs(["📄 Cartilla Comparativa", "🏥 Red de Clínicas", "💡 Guía de Venta", "📊 Validaciones"])
 
     with tab1:
         st.subheader("Cartilla Comparativa de Seguros Integrales")
@@ -1051,21 +1271,42 @@ elif menu == "📚 Recursos":
 - **MNAC**: Medicvida Nacional - Plan premium con cobertura nacional amplia
 - **MINT**: Medicvida Internacional - Plan con cobertura internacional
 - **MSLD**: Multisalud - Plan estándar versátil para diferentes perfiles
-- **AM18**: Multisalud Base - Plan base con red preferente
-- **AM17**: Salud Esencial Plus - Versión mejorada del plan esencial
-- **AM15**: Salud Esencial - Plan económico con coberturas esenciales
-- **AM05**: Red Preferente - Plan accesible con red preferente
+- **AM18**: Multisalud Base - Plan base con red hasta nivel 5
+- **AM17**: Salud Esencial Plus - Versión mejorada del plan esencial (hasta Red 3)
+- **AM15**: Salud Esencial - Plan económico con coberturas esenciales (hasta Red 3)
+- **AM05**: Red Preferente - Plan accesible con red preferente (hasta Red 3)
             """)
 
     with tab2:
+        st.subheader("🏥 Buscador de Red de Clínicas por Plan")
+        if df_red_clinicas is not None:
+            col_b1, col_b2 = st.columns([2, 1])
+            with col_b1:
+                texto_buscar = st.text_input("Buscar clínica o centro médico", placeholder="Ej. Delgado, SANNA, Ricardo Palma, San Felipe...")
+            with col_b2:
+                plan_filtro = st.selectbox("Filtrar por cobertura en plan", ["Todos los planes"] + PLANES_CATALOGO)
+
+            df_vista = df_red_clinicas.copy()
+            if texto_buscar.strip():
+                termino = normalizar_texto(texto_buscar)
+                df_vista = df_vista[df_vista['Clinica'].apply(lambda x: termino in normalizar_texto(x))]
+            if plan_filtro != "Todos los planes" and plan_filtro in df_vista.columns:
+                df_vista = df_vista[df_vista[plan_filtro] != '-']
+
+            st.caption(f"Mostrando **{len(df_vista)}** establecimiento(s) de {len(df_red_clinicas)} registrados.")
+            st.dataframe(df_vista, use_container_width=True, hide_index=True)
+        else:
+            st.info("ℹ️ Sube el archivo 'Red de Cobertura_Clinicas.xlsx' al repositorio para habilitar el buscador de clínicas.")
+
+    with tab3:
         st.subheader("🎯 Guía Rápida para Asesores")
         with st.expander("📞 Consejos para la Venta", expanded=True):
             st.markdown("""
             **✅ Mejores Prácticas:**
 - Enfatiza los **beneficios específicos** del plan recomendado y sus alternativas
-- Explica las **diferencias entre planes** usando la cartilla
+- Usa el **filtro de clínicas** cuando el cliente mencione dónde suele atenderse (una menor Red implica menor copago)
+- Explica las **diferencias entre planes** usando la cartilla y el tarifario base
 - Menciona la **cobertura por dependientes**
-- Resalta las **redes de prestadores** disponibles en Lima y Callao
 - Ofrece **formas de pago flexibles** (hasta 12 cuotas sin interés)
 - **Pregunta siempre por continuidad** para maximizar descuentos y ampliar opciones etarias
             """)
@@ -1077,7 +1318,7 @@ elif menu == "📚 Recursos":
 - ✅ Mayor flexibilidad en la selección de planes
             """)
 
-    with tab3:
+    with tab4:
         st.subheader("📊 Tabla de Validaciones")
         validaciones_data = {
             'Plan': ['MSLD', 'MINT', 'MNAC', 'AM05', 'AM18', 'AM17', 'AM15'],
@@ -1093,11 +1334,6 @@ elif menu == "📚 Recursos":
 # Footer
 st.markdown("---")
 st.markdown(
-    """
-    <div style="text-align:center; color:#666; font-size:12px; padding:20px;">
-        🏥 Sistema de Recomendación de Productos Integrales | Pacífico Salud<br>
-        <em>Versión 3.1 - Motor Predictivo ML Calibrado + Referencia de Tarifario Base (Lima Metropolitana y Callao)</em>
-    </div>
-    """,
+    "<div style='text-align:center; color:#666; font-size:12px; padding:20px;'>🏥 Sistema de Recomendación de Productos Integrales | Pacífico Salud<br><em>Versión 3.2 - Motor Predictivo ML Calibrado + Red de Clínicas + Tarifario Base Actualizado (Lima y Callao)</em></div>",
     unsafe_allow_html=True
 )
