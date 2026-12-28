@@ -1,5 +1,3 @@
-Tengo un nuevo codigo que necesito añadirle el sistema de log, que necesitas para poder utilizarlo ? Este es el siguiente codigo: # -*- coding: utf-8 -*-
-
 """
 
 Aplicación Streamlit: Sistema de Recomendación y Cotización de Seguros Integrales (Lima Metropolitana).
