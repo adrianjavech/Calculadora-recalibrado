@@ -855,7 +855,17 @@ if menu == "🎯 Recomendador de Plan":
 
                 st.session_state.plan_recomendado = plan
                 st.session_state.recomendacion_generada = True
-                registrar_evento(st.session_state.usuario_actual, "GENERAR_RECOMENDACION", f"Plan: {plan} | Edad: {Edad} | Distrito: {Distrito}")
+                registrar_evento(
+                    usuario=st.session_state.usuario_actual,
+                    evento="GENERAR_RECOMENDACION",
+                    plan=plan,
+                    continuidad=tiene_continuidad,
+                    num_asegurados=Numero_dependientes,
+                    edades=Edad,
+                    prima_total=round(op1['prima_anual_base'], 2) if op1['prima_anual_base'] is not None else "",
+                    cuota_mensual=round(op1['cuota_mensual_base'], 2) if op1['cuota_mensual_base'] is not None else "",
+                    detalle=f"Distrito: {Distrito} | Afinidad: {score_1*100:.1f}%"
+                )
 
                 st.success("✅ Recomendación generada exitosamente")
 
