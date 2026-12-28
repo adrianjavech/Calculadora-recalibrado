@@ -33,15 +33,19 @@ def registrar_evento(evento, sesion_id="", usuario="", **datos):
     fila["usuario"] = usuario or st.session_state.get("usuario_actual", "")
     fila["evento"] = evento
     try:
-        requests.post(WEBHOOK_URL, json=fila, timeout=5)
+        res = requests.post(WEBHOOK_URL, json=fila, timeout=15)
+        if res.status_code != 200 or "OK" not in res.text:
+            st.error(f"⚠️ Google rechazó el registro (HTTP {res.status_code}): {res.text[:200]}")
+            return False
         return True
-    except Exception:
+    except Exception as e:
+        st.error(f"⚠️ Error de conexión con Google Sheet: {e}")
         return False
 
 
 def leer_log():
     try:
-        res = requests.get(WEBHOOK_URL, timeout=5).json()
+        res = requests.get(WEBHOOK_URL, timeout=15).json()
         if len(res) <= 1:
             return pd.DataFrame(columns=COLUMNAS)
         return pd.DataFrame(res[1:], columns=res[0])
@@ -55,22 +59,3 @@ def exigir_login():
 
     if "usuario_actual" not in st.session_state:
         st.session_state.usuario_actual = None
-
-    if st.session_state.usuario_actual is None:
-        st.markdown("### Identificación de Asesor")
-        st.info("Ingresa tu usuario o correo corporativo para acceder.")
-        with st.form("form_login"):
-            usuario_input = st.text_input("Usuario / Correo").strip().lower()
-            if st.form_submit_button("Ingresar", type="primary"):
-                if len(usuario_input) >= 3:
-                    st.session_state.usuario_actual = usuario_input
-                    registrar_evento(
-                        evento="INGRESO_SISTEMA",
-                        sesion_id=st.session_state.session_id,
-                        usuario=usuario_input,
-                        detalle="Inicio de sesión"
-                    )
-                    st.rerun()
-                else:
-                    st.error("Ingresa un usuario válido.")
-        st.stop()
