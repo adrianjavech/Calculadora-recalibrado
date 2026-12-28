@@ -6,30 +6,52 @@ from google.oauth2.service_account import Credentials
 
 NOMBRE_GOOGLE_SHEET = "Logs_Sistema_Pacifico"
 
-@st.cache_resource
 def conectar_google_sheet():
-    try:
-        scopes = [
-            "https://www.googleapis.com/auth/spreadsheets",
-            "https://www.googleapis.com/auth/drive"
-        ]
-        creds_dict = dict(st.secrets["gcp_service_account"])
-        creds = Credentials.from_service_account_info(creds_dict, scopes=scopes)
-        cliente = gspread.authorize(creds)
-        return cliente.open(NOMBRE_GOOGLE_SHEET).sheet1
-    except Exception as e:
-        print(f"Error conectando con Google Sheets: {e}")
-        return None
+    scopes = [
+        "https://www.googleapis.com/auth/spreadsheets",
+        "https://www.googleapis.com/auth/drive"
+    ]
+    creds_dict = dict(st.secrets["gcp_service_account"])
+    creds = Credentials.from_service_account_info(creds_dict, scopes=scopes)
+    cliente = gspread.authorize(creds)
+    return cliente.open(NOMBRE_GOOGLE_SHEET).sheet1
 
-def registrar_evento(usuario, accion, detalle=""):
+def registrar_evento(
+    usuario,
+    evento,
+    plan="",
+    continuidad="",
+    num_asegurados="",
+    edades="",
+    prima_total="",
+    num_cuotas="",
+    financiamiento="",
+    cuota_mensual="",
+    detalle=""
+):
     try:
         hoja = conectar_google_sheet()
-        if hoja is not None:
-            fecha_actual = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-            session_id = st.session_state.get("session_id", "sin_sesion")
-            hoja.append_row([fecha_actual, usuario, session_id, accion, detalle], value_input_option="USER_ENTERED")
+        fecha_hora = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        sesion_id = st.session_state.get("session_id", "sin_sesion")
+        
+        fila = [
+            fecha_hora,
+            sesion_id,
+            usuario,
+            evento,
+            plan,
+            continuidad,
+            num_asegurados,
+            edades,
+            prima_total,
+            num_cuotas,
+            financiamiento,
+            cuota_mensual,
+            detalle
+        ]
+        hoja.append_row(fila, value_input_option="USER_ENTERED")
     except Exception as e:
-        print(f"Error al escribir log: {e}")
+        st.error(f"Error al guardar en Google Sheets: {type(e).__name__}: {e}")
 
 def exigir_login():
     if "session_id" not in st.session_state:
@@ -46,7 +68,11 @@ def exigir_login():
             if st.form_submit_button("Ingresar", type="primary"):
                 if len(usuario_input) >= 3:
                     st.session_state.usuario_actual = usuario_input
-                    registrar_evento(usuario_input, "INGRESO_SISTEMA", f"Sesion: {st.session_state.session_id}")
+                    registrar_evento(
+                        usuario=usuario_input,
+                        evento="INGRESO_SISTEMA",
+                        detalle="Inicio de sesión"
+                    )
                     st.rerun()
                 else:
                     st.error("Ingresa un usuario válido.")
