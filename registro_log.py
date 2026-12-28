@@ -1,47 +1,53 @@
-# -*- coding: utf-8 -*-
+import uuid
 from datetime import datetime
-import pandas as pd
-import requests
+import streamlit as st
+import gspread
+from google.oauth2.service_account import Credentials
 
-WEBHOOK_URL = "https://script.google.com/macros/s/AKfycbxJU8Ttz8XmHAflHu14xFw65aZ0ot0yKxl1u_g1kgBX6hvAjYJxSE4tKG7lUJ--blV7/exec"
-ARCHIVO_LOG = "registro_uso.csv"
+NOMBRE_GOOGLE_SHEET = "Logs_Sistema_Pacifico"
 
-COLUMNAS = [
-    "fecha_hora",
-    "sesion_id",
-    "usuario",
-    "evento",
-    "plan",
-    "continuidad",
-    "num_asegurados",
-    "edades",
-    "prima_total",
-    "num_cuotas",
-    "financiamiento",
-    "cuota_mensual",
-    "detalle",
-]
-
-
-def registrar_evento(evento, sesion_id="", usuario="", **datos):
-    fila = {c: "" for c in COLUMNAS}
-    fila.update({k: v for k, v in datos.items() if k in COLUMNAS})
-    fila["fecha_hora"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    fila["sesion_id"] = sesion_id
-    fila["usuario"] = usuario
-    fila["evento"] = evento
+@st.cache_resource
+def conectar_google_sheet():
     try:
-        requests.post(WEBHOOK_URL, json=fila, timeout=5)
-        return True
-    except Exception:
-        return False
+        scopes = [
+            "https://www.googleapis.com/auth/spreadsheets",
+            "https://www.googleapis.com/auth/drive"
+        ]
+        creds_dict = dict(st.secrets["gcp_service_account"])
+        creds = Credentials.from_service_account_info(creds_dict, scopes=scopes)
+        cliente = gspread.authorize(creds)
+        return cliente.open(NOMBRE_GOOGLE_SHEET).sheet1
+    except Exception as e:
+        print(f"Error conectando con Google Sheets: {e}")
+        return None
 
-
-def leer_log():
+def registrar_evento(usuario, accion, detalle=""):
     try:
-        res = requests.get(WEBHOOK_URL, timeout=5).json()
-        if len(res) <= 1:
-            return pd.DataFrame(columns=COLUMNAS)
-        return pd.DataFrame(res[1:], columns=res[0])
-    except Exception:
-        return pd.DataFrame(columns=COLUMNAS)
+        hoja = conectar_google_sheet()
+        if hoja is not None:
+            fecha_actual = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            session_id = st.session_state.get("session_id", "sin_sesion")
+            hoja.append_row([fecha_actual, usuario, session_id, accion, detalle], value_input_option="USER_ENTERED")
+    except Exception as e:
+        print(f"Error al escribir log: {e}")
+
+def exigir_login():
+    if "session_id" not in st.session_state:
+        st.session_state.session_id = str(uuid.uuid4())[:8]
+
+    if "usuario_actual" not in st.session_state:
+        st.session_state.usuario_actual = None
+
+    if st.session_state.usuario_actual is None:
+        st.markdown("### Identificación de Asesor")
+        st.info("Ingresa tu usuario o correo corporativo para acceder.")
+        with st.form("form_login"):
+            usuario_input = st.text_input("Usuario / Correo").strip().lower()
+            if st.form_submit_button("Ingresar", type="primary"):
+                if len(usuario_input) >= 3:
+                    st.session_state.usuario_actual = usuario_input
+                    registrar_evento(usuario_input, "INGRESO_SISTEMA", f"Sesion: {st.session_state.session_id}")
+                    st.rerun()
+                else:
+                    st.error("Ingresa un usuario válido.")
+        st.stop()
