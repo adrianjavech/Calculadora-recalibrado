@@ -1,57 +1,53 @@
+# -*- coding: utf-8 -*-
 import uuid
 from datetime import datetime
+import pandas as pd
+import requests
 import streamlit as st
-import gspread
-from google.oauth2.service_account import Credentials
 
-NOMBRE_GOOGLE_SHEET = "Logs_Sistema_Pacifico"
+WEBHOOK_URL = "https://script.google.com/macros/s/AKfycbxJU8Ttz8XmHAflHu14xFw65aZ0ot0yKxl1u_g1kgBX6hvAjYJxSE4tKG7lUJ--blV7/exec"
+ARCHIVO_LOG = "registro_uso.csv"
 
-def conectar_google_sheet():
-    scopes = [
-        "https://www.googleapis.com/auth/spreadsheets",
-        "https://www.googleapis.com/auth/drive"
-    ]
-    creds_dict = dict(st.secrets["gcp_service_account"])
-    creds = Credentials.from_service_account_info(creds_dict, scopes=scopes)
-    cliente = gspread.authorize(creds)
-    return cliente.open(NOMBRE_GOOGLE_SHEET).sheet1
+COLUMNAS = [
+    "fecha_hora",
+    "sesion_id",
+    "usuario",
+    "evento",
+    "plan",
+    "continuidad",
+    "num_asegurados",
+    "edades",
+    "prima_total",
+    "num_cuotas",
+    "financiamiento",
+    "cuota_mensual",
+    "detalle",
+]
 
-def registrar_evento(
-    usuario,
-    evento,
-    plan="",
-    continuidad="",
-    num_asegurados="",
-    edades="",
-    prima_total="",
-    num_cuotas="",
-    financiamiento="",
-    cuota_mensual="",
-    detalle=""
-):
+
+def registrar_evento(evento, sesion_id="", usuario="", **datos):
+    fila = {c: "" for c in COLUMNAS}
+    fila.update({k: v for k, v in datos.items() if k in COLUMNAS})
+    fila["fecha_hora"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    fila["sesion_id"] = sesion_id or st.session_state.get("session_id", "")
+    fila["usuario"] = usuario or st.session_state.get("usuario_actual", "")
+    fila["evento"] = evento
     try:
-        hoja = conectar_google_sheet()
-        fecha_hora = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-        sesion_id = st.session_state.get("session_id", "sin_sesion")
-        
-        fila = [
-            fecha_hora,
-            sesion_id,
-            usuario,
-            evento,
-            plan,
-            continuidad,
-            num_asegurados,
-            edades,
-            prima_total,
-            num_cuotas,
-            financiamiento,
-            cuota_mensual,
-            detalle
-        ]
-        hoja.append_row(fila, value_input_option="USER_ENTERED")
-    except Exception as e:
-        st.error(f"Error al guardar en Google Sheets: {type(e).__name__}: {e}")
+        requests.post(WEBHOOK_URL, json=fila, timeout=5)
+        return True
+    except Exception:
+        return False
+
+
+def leer_log():
+    try:
+        res = requests.get(WEBHOOK_URL, timeout=5).json()
+        if len(res) <= 1:
+            return pd.DataFrame(columns=COLUMNAS)
+        return pd.DataFrame(res[1:], columns=res[0])
+    except Exception:
+        return pd.DataFrame(columns=COLUMNAS)
+
 
 def exigir_login():
     if "session_id" not in st.session_state:
@@ -69,8 +65,9 @@ def exigir_login():
                 if len(usuario_input) >= 3:
                     st.session_state.usuario_actual = usuario_input
                     registrar_evento(
-                        usuario=usuario_input,
                         evento="INGRESO_SISTEMA",
+                        sesion_id=st.session_state.session_id,
+                        usuario=usuario_input,
                         detalle="Inicio de sesión"
                     )
                     st.rerun()
