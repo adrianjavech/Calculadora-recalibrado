@@ -1139,4 +1139,402 @@ if menu == "🎯 Recomendador de Plan":
 6. **Ve a la Calculadora de Tarifas** para cotizar con edades exactas y campañas vigentes
         """)
 
-        st.markdown("#### ℹ️
+        st.markdown("#### ℹ️ Sobre la Continuidad:")
+        col1, col2 = st.columns(2)
+        with col1:
+            st.markdown("""
+            **Con Continuidad (Sí):**
+- ✅ Sin restricción de edad
+- ✅ Descuentos especiales en Calculadora de Tarifas
+- ✅ Más opciones de planes
+            """)
+        with col2:
+            st.markdown("""
+            **Sin Continuidad (No):**
+- ⚠️ Edad máxima 65 años (MSLD, MINT, MNAC, AM05)
+- ⚠️ Edad máxima 60 años (AM18, AM17, AM15)
+- 📊 Condiciones estándar de ingreso
+            """)
+
+# ==================== MÓDULO 2: CALCULADORA DE TARIFAS ====================
+
+elif menu == "💰 Calculadora de Tarifas":
+    st.header("💰 Calculadora de Tarifas")
+
+    if df_tarifas is None:
+        st.error("⚠️ No se pudo cargar el archivo de tarifas. Verifica que 'tarifario_base.xlsx' esté en la carpeta correcta.")
+    else:
+        if st.session_state.recomendacion_generada:
+            st.success("✅ Datos cargados desde la recomendación anterior")
+
+            col1, col2, col3 = st.columns(3)
+            with col1:
+                st.info(f"**Plan:** {st.session_state.plan_recomendado}")
+            with col2:
+                st.info(f"**Edad Titular:** {st.session_state.edad_titular} años")
+            with col3:
+                st.info(f"**Afiliados:** {st.session_state.numero_afiliados}")
+
+            if st.button("🔄 Empezar cotización nueva", help="Limpia los datos pre-cargados"):
+                st.session_state.recomendacion_generada = False
+                st.session_state.plan_recomendado = None
+                st.rerun()
+
+        st.markdown("### 📝 Datos de la Cotización")
+
+        planes_disponibles = [col for col in df_tarifas.columns if col != 'RangoEtario']
+
+        if st.session_state.recomendacion_generada and st.session_state.plan_recomendado in planes_disponibles:
+            index_default = planes_disponibles.index(st.session_state.plan_recomendado)
+        else:
+            index_default = 0
+
+        plan_seleccionado = st.selectbox("Plan de Seguro", planes_disponibles, index=index_default)
+
+        col1, col2 = st.columns(2)
+        with col1:
+            num_cuotas = st.selectbox("Número de Cuotas", [1, 4, 6, 10, 12], index=4)
+        with col2:
+            tipo_financiamiento = st.selectbox("Tipo de Financiamiento", ["Sin Interés (0%)", "Con Interés (4%)"])
+            tasa_interes = 0.0 if tipo_financiamiento == "Sin Interés (0%)" else 0.04
+
+        st.markdown("---")
+        st.markdown("### 👥 Asegurados")
+
+        num_asegurados_default = st.session_state.numero_afiliados if st.session_state.recomendacion_generada else 1
+        num_asegurados = st.number_input("Número de asegurados", min_value=1, max_value=10, value=num_asegurados_default)
+
+        asegurados = []
+        total_prima = 0
+
+        for i in range(num_asegurados):
+            st.markdown(f"#### Asegurado {i+1}")
+            col1, col2 = st.columns(2)
+
+            with col1:
+                if i == 0:
+                    st.text_input("Relación de parentesco", value="Titular", disabled=True, key=f"rel_{i}")
+                    relacion = "Titular"
+                else:
+                    relacion = st.selectbox("Relación de parentesco", ["Hijo", "Cónyuge", "Otro"], key=f"rel_{i}")
+
+            with col2:
+                if i == 0 and st.session_state.recomendacion_generada:
+                    edad_default = st.session_state.edad_titular
+                else:
+                    edad_default = 30 if i == 0 else 5
+
+                edad = st.number_input("Edad", min_value=0, max_value=100, value=edad_default, key=f"edad_{i}")
+
+            if i == 0 and st.session_state.tiene_continuidad == "No":
+                es_valido, mensaje_error = validar_edad_sin_continuidad(plan_seleccionado, edad)
+                if not es_valido:
+                    st.error(mensaje_error)
+                    st.warning("⚠️ Considera cambiar el plan o verificar si el cliente tiene continuidad")
+
+            es_hijo = (relacion == "Hijo")
+            tarifa_base = obtener_tarifa_base(df_tarifas, plan_seleccionado, edad, es_hijo)
+
+            if tarifa_base:
+                tarifa_desc, desc_pct, campana = aplicar_descuento_campana(
+                    df_campanas, plan_seleccionado, tarifa_base, st.session_state.tiene_continuidad
+                )
+
+                asegurados.append({
+                    'relacion': relacion,
+                    'edad': edad,
+                    'tarifa_base': tarifa_base,
+                    'descuento_pct': desc_pct,
+                    'tarifa_final': tarifa_desc,
+                    'campana': campana
+                })
+
+                total_prima += tarifa_desc
+
+                c1, c2, c3 = st.columns(3)
+                with c1:
+                    st.metric("Prima Base", f"S/ {tarifa_base:,.2f}")
+                with c2:
+                    if desc_pct > 0:
+                        st.metric("Descuento", f"{desc_pct}%", help=f"Campaña: {campana}")
+                    else:
+                        st.metric("Descuento", "0%")
+                with c3:
+                    st.metric("Prima Final", f"S/ {tarifa_desc:,.2f}")
+            else:
+                st.warning(f"⚠️ No se encontró tarifa para la edad {edad} en el plan {plan_seleccionado}")
+
+            st.markdown("---")
+
+        if total_prima > 0:
+            st.markdown("### 💳 Resumen de Cotización")
+
+            cuota_mensual = calcular_pago_financiado(total_prima, tasa_interes, num_cuotas)
+            total_financiado = cuota_mensual * num_cuotas
+            costo_financiamiento = total_financiado - total_prima
+
+            col1, col2, col3, col4 = st.columns(4)
+            with col1:
+                st.metric("Prima Total Anual", f"S/ {total_prima:,.2f}")
+            with col2:
+                st.metric("Número de Cuotas", num_cuotas)
+            with col3:
+                st.metric("Cuota Mensual", f"S/ {cuota_mensual:,.2f}")
+            with col4:
+                st.metric("Costo Financiamiento", f"S/ {costo_financiamiento:,.2f}")
+
+            if asegurados[0]['descuento_pct'] > 0:
+                campana_aplicada = asegurados[0]['campana']
+                tipo_campana = "Continuidad" if st.session_state.tiene_continuidad == "Sí" else "General"
+                ahorro = sum([a['tarifa_base'] for a in asegurados]) - total_prima
+                st.info(f"🎉 **Campaña aplicada:** {campana_aplicada} ({tipo_campana}) - Ahorro: S/ {ahorro:,.2f}")
+
+            st.markdown("#### 📊 Detalle por Asegurado")
+            df_resumen = pd.DataFrame(asegurados)
+            df_resumen['tarifa_base'] = df_resumen['tarifa_base'].apply(lambda x: f"S/ {x:,.2f}")
+            df_resumen['descuento_pct'] = df_resumen['descuento_pct'].apply(lambda x: f"{x}%")
+            df_resumen['tarifa_final'] = df_resumen['tarifa_final'].apply(lambda x: f"S/ {x:,.2f}")
+            df_resumen = df_resumen[['relacion', 'edad', 'tarifa_base', 'descuento_pct', 'tarifa_final']]
+            df_resumen.columns = ['Relación', 'Edad', 'Prima Base', 'Descuento', 'Prima Final']
+            st.dataframe(df_resumen, use_container_width=True)
+
+            if num_cuotas > 1:
+                st.markdown("#### 📅 Plan de Pagos")
+                with st.expander("Ver detalle de cuotas"):
+                    pagos_data = []
+                    saldo = total_prima
+                    for idx_c in range(num_cuotas):
+                        interes = saldo * (tasa_interes / 12) if tasa_interes > 0 else 0
+                        capital = cuota_mensual - interes
+                        saldo -= capital
+                        pagos_data.append({
+                            'Cuota': idx_c + 1,
+                            'Pago': f"S/ {cuota_mensual:,.2f}",
+                            'Capital': f"S/ {capital:,.2f}",
+                            'Interés': f"S/ {interes:,.2f}",
+                            'Saldo': f"S/ {max(0, saldo):,.2f}"
+                        })
+                    st.dataframe(pd.DataFrame(pagos_data), use_container_width=True)
+
+            st.markdown("### 📄 Generar Propuesta")
+            col1, col2 = st.columns(2)
+            with col1:
+                if st.button("📥 Descargar Propuesta en PDF", type="primary"):
+                    registrar_evento(
+                        st.session_state.usuario_actual,
+                        "DESCARGA_PROPUESTA",
+                        f"Plan: {plan_seleccionado} | Prima: S/ {total_prima:,.2f} | Asegurados: {num_asegurados}"
+                    )
+                    st.info("🚧 Funcionalidad en desarrollo. Próximamente podrás descargar la propuesta en formato PDF.")
+            with col2:
+                if st.button("📧 Enviar por Email"):
+                    registrar_evento(
+                        st.session_state.usuario_actual,
+                        "ENVIO_EMAIL",
+                        f"Plan: {plan_seleccionado} | Prima: S/ {total_prima:,.2f} | Asegurados: {num_asegurados}"
+                    )
+                    st.info("🚧 Funcionalidad en desarrollo. Próximamente podrás enviar la propuesta por correo.")
+
+# ==================== MÓDULO 3: CAMPAÑAS VIGENTES ====================
+
+elif menu == "📊 Campañas Vigentes":
+    st.header("📊 Campañas y Descuentos Vigentes")
+
+    if df_campanas is not None and not df_campanas.empty:
+        fecha_actual = datetime.now()
+        campanas_vigentes = df_campanas[
+            (df_campanas['Fecha_Inicio'] <= fecha_actual) &
+            (df_campanas['Fecha_Fin'] >= fecha_actual)
+        ]
+
+        if not campanas_vigentes.empty:
+            campanas_generales = campanas_vigentes[campanas_vigentes['Tipo_Campana'] == 'General']
+            campanas_continuidad = campanas_vigentes[campanas_vigentes['Tipo_Campana'] == 'Continuidad']
+
+            if not campanas_generales.empty:
+                st.markdown("### 🎯 Campañas Generales")
+                for _, campana in campanas_generales.iterrows():
+                    st.markdown(f"#### 🎉 {campana['Nombre']}")
+                    col1, col2 = st.columns(2)
+                    with col1:
+                        st.info(f"**Inicio:** {campana['Fecha_Inicio'].strftime('%d/%m/%Y')}")
+                    with col2:
+                        st.info(f"**Fin:** {campana['Fecha_Fin'].strftime('%d/%m/%Y')}")
+
+                    st.markdown("##### 💎 Descuentos por Plan")
+                    planes = ['MINT', 'MNAC', 'MSLD', 'AM05', 'AM18', 'AM17', 'AM15']
+                    cols = st.columns(len(planes))
+                    for i, p in enumerate(planes):
+                        if p in campana and pd.notna(campana[p]) and campana[p] > 0:
+                            with cols[i]:
+                                st.metric(p, f"{campana[p]}%")
+                    st.markdown("---")
+
+            if not campanas_continuidad.empty:
+                st.markdown("### 🔄 Campañas de Continuidad")
+                st.info("✨ Estas campañas aplican solo para clientes que vienen de otro seguro de salud")
+                for _, campana in campanas_continuidad.iterrows():
+                    st.markdown(f"#### 🎉 {campana['Nombre']}")
+                    col1, col2 = st.columns(2)
+                    with col1:
+                        st.info(f"**Inicio:** {campana['Fecha_Inicio'].strftime('%d/%m/%Y')}")
+                    with col2:
+                        st.info(f"**Fin:** {campana['Fecha_Fin'].strftime('%d/%m/%Y')}")
+
+                    st.markdown("##### 💎 Descuentos por Plan")
+                    planes = ['MINT', 'MNAC', 'MSLD', 'AM05', 'AM18', 'AM17', 'AM15']
+                    cols = st.columns(len(planes))
+                    for i, p in enumerate(planes):
+                        if p in campana and pd.notna(campana[p]) and campana[p] > 0:
+                            with cols[i]:
+                                st.metric(p, f"{campana[p]}%")
+                    st.markdown("---")
+        else:
+            st.warning("⚠️ No hay campañas vigentes en este momento")
+
+        campanas_futuras = df_campanas[df_campanas['Fecha_Inicio'] > fecha_actual]
+        if not campanas_futuras.empty:
+            st.markdown("### 📅 Próximas Campañas")
+            for _, campana in campanas_futuras.iterrows():
+                tipo_icon = "🔄" if campana['Tipo_Campana'] == 'Continuidad' else "🎯"
+                st.info(f"{tipo_icon} **{campana['Nombre']}** ({campana['Tipo_Campana']}) - Inicia: {campana['Fecha_Inicio'].strftime('%d/%m/%Y')}")
+    else:
+        st.warning("⚠️ No se encontraron campañas configuradas")
+
+# ==================== MÓDULO 4: RECURSOS ====================
+
+elif menu == "📚 Recursos":
+    st.header("📚 Recursos para Asesores")
+
+    tab1, tab2, tab3, tab4 = st.tabs(["📄 Cartilla Comparativa", "🏥 Red de Clínicas", "💡 Guía de Venta", "📊 Validaciones"])
+
+    with tab1:
+        st.subheader("Cartilla Comparativa de Seguros Integrales")
+        archivo_cartilla = buscar_archivo_cartilla()
+        if not crear_boton_descarga_pdf(archivo_cartilla):
+            st.info("📋 La cartilla comparativa estará disponible próximamente.")
+        st.markdown("---")
+        if archivo_cartilla:
+            st.write("**Vista previa del documento:**")
+            mostrar_pdf(archivo_cartilla)
+        else:
+            st.markdown("""
+            ### 📋 Información de Planes Disponibles
+- **MNAC**: Medicvida Nacional - Plan premium con cobertura nacional amplia
+- **MINT**: Medicvida Internacional - Plan con cobertura internacional
+- **MSLD**: Multisalud - Plan estándar versátil para diferentes perfiles
+- **AM18**: Multisalud Base - Plan base con red hasta nivel 5
+- **AM17**: Salud Esencial Plus - Versión mejorada del plan esencial (hasta Red 3)
+- **AM15**: Salud Esencial - Plan económico con coberturas esenciales (hasta Red 3)
+- **AM05**: Red Preferente - Plan accesible con red preferente (hasta Red 3)
+            """)
+
+    with tab2:
+        st.subheader("🏥 Buscador de Red de Clínicas por Plan")
+        if df_red_clinicas is not None:
+            col_b1, col_b2 = st.columns([2, 1])
+            with col_b1:
+                texto_buscar = st.text_input("Buscar clínica o centro médico", placeholder="Ej. Delgado, SANNA, Ricardo Palma, San Felipe...")
+            with col_b2:
+                plan_filtro = st.selectbox("Filtrar por cobertura en plan", ["Todos los planes"] + PLANES_CATALOGO)
+
+            df_vista = df_red_clinicas.copy()
+            if texto_buscar.strip():
+                termino = normalizar_texto(texto_buscar)
+                df_vista = df_vista[df_vista['Clinica'].apply(lambda x: termino in normalizar_texto(x))]
+            if plan_filtro != "Todos los planes" and plan_filtro in df_vista.columns:
+                df_vista = df_vista[df_vista[plan_filtro] != '-']
+
+            st.caption(f"Mostrando **{len(df_vista)}** establecimiento(s) de {len(df_red_clinicas)} registrados.")
+            st.dataframe(df_vista, use_container_width=True, hide_index=True)
+        else:
+            st.info("ℹ️ Sube el archivo 'Red de Cobertura_Clinicas.xlsx' al repositorio para habilitar el buscador de clínicas.")
+
+    with tab3:
+        st.subheader("🎯 Guía Rápida para Asesores")
+        with st.expander("📞 Consejos para la Venta", expanded=True):
+            st.markdown("""
+            **✅ Mejores Prácticas:**
+- Enfatiza los **beneficios específicos** del plan recomendado y sus alternativas
+- Usa el **filtro de clínicas** cuando el cliente mencione dónde suele atenderse (una menor Red implica menor copago)
+- Explica las **diferencias entre planes** usando la cartilla y el tarifario base
+- Menciona la **cobertura por dependientes**
+- Ofrece **formas de pago flexibles** (hasta 12 cuotas sin interés)
+- **Pregunta siempre por continuidad** para maximizar descuentos y ampliar opciones etarias
+            """)
+        with st.expander("🔄 Sobre la Continuidad"):
+            st.markdown("""
+            **Ventajas de tener continuidad (sin interrupciones mayores a 30 días):**
+- ✅ Sin restricción de edad de ingreso
+- ✅ Descuentos especiales hasta 15%
+- ✅ Mayor flexibilidad en la selección de planes
+            """)
+
+    with tab4:
+        st.subheader("📊 Tabla de Validaciones")
+        validaciones_data = {
+            'Plan': ['MSLD', 'MINT', 'MNAC', 'AM05', 'AM18', 'AM17', 'AM15'],
+            'Nombre Comercial': [
+                'Multisalud', 'Medicvida Internacional', 'Medicvida Nacional',
+                'Red Preferente', 'Multisalud Base', 'Salud Esencial Plus', 'Salud Esencial'
+            ],
+            'Edad Máxima (Sin Continuidad)': [65, 65, 65, 65, 60, 60, 60],
+            'Edad Máxima (Con Continuidad)': ['Sin límite'] * 7
+        }
+        st.dataframe(pd.DataFrame(validaciones_data), use_container_width=True)
+
+# ==================== MÓDULO 5: MÉTRICAS DE USO (LOGS) ====================
+
+elif menu == "📈 Métricas de Uso":
+    st.header("📈 Analítica y Logs de Uso del Sistema")
+
+    clave_admin = st.text_input("Ingresa clave de administrador para ver métricas:", type="password")
+
+    if clave_admin == "Pac1f1c02026":
+        with st.spinner("Conectando con Google Sheets..."):
+            df_logs = obtener_resumen_logs()
+
+        if df_logs.empty:
+            st.info("Aún no hay registros de actividad en el Google Sheet.")
+        else:
+            usuarios_unicos = df_logs['Usuario'].nunique()
+            total_ingresos = len(df_logs[df_logs['Accion'] == 'INGRESO_SISTEMA'])
+            total_recomendaciones = len(df_logs[df_logs['Accion'] == 'GENERAR_RECOMENDACION'])
+
+            col1, col2, col3 = st.columns(3)
+            col1.metric("👥 Usuarios Distintos", usuarios_unicos)
+            col2.metric("🚪 Total de Ingresos", total_ingresos)
+            col3.metric("🎯 Recomendaciones Generadas", total_recomendaciones)
+
+            st.markdown("---")
+
+            st.subheader("👤 Resumen por Usuario")
+            resumen_usuarios = df_logs.groupby('Usuario').agg(
+                Veces_Que_Entro=('Accion', lambda x: (x == 'INGRESO_SISTEMA').sum()),
+                Recomendaciones=('Accion', lambda x: (x == 'GENERAR_RECOMENDACION').sum()),
+                Total_Interacciones=('Accion', 'count'),
+                Ultima_Conexion=('Fecha_Hora', 'max')
+            ).reset_index().sort_values(by='Veces_Que_Entro', ascending=False)
+
+            st.dataframe(resumen_usuarios, use_container_width=True, hide_index=True)
+
+            st.subheader("📜 Historial Detallado de Eventos")
+            df_logs_ordenado = df_logs.iloc[::-1]
+            st.dataframe(df_logs_ordenado, use_container_width=True, hide_index=True)
+
+            csv = df_logs_ordenado.to_csv(index=False).encode('utf-8-sig')
+            st.download_button(
+                label="📥 Descargar Logs en CSV (Excel)",
+                data=csv,
+                file_name=f"logs_uso_{datetime.now().strftime('%Y%m%d')}.csv",
+                mime="text/csv"
+            )
+    elif clave_admin != "":
+        st.error("❌ Clave incorrecta")
+
+# Footer
+st.markdown("---")
+st.markdown(
+    "<div style='text-align:center; color:#666; font-size:12px; padding:20px;'>🏥 Sistema de Recomendación de Productos Integrales | Pacífico Salud<br><em>Versión 3.3 - Motor Predictivo ML Calibrado + Red de Clínicas + Tarifario Base Actualizado (Lima y Callao)</em></div>",
+    unsafe_allow_html=True
+)
