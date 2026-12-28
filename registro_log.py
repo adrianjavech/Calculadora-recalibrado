@@ -59,3 +59,22 @@ def exigir_login():
 
     if "usuario_actual" not in st.session_state:
         st.session_state.usuario_actual = None
+
+    if st.session_state.usuario_actual is None:
+        st.markdown("### Identificación de Asesor")
+        st.info("Ingresa tu usuario o correo corporativo para acceder.")
+        with st.form("form_login"):
+            usuario_input = st.text_input("Usuario / Correo").strip().lower()
+            if st.form_submit_button("Ingresar", type="primary"):
+                if len(usuario_input) >= 3:
+                    st.session_state.usuario_actual = usuario_input
+                    registrar_evento(
+                        evento="INGRESO_SISTEMA",
+                        sesion_id=st.session_state.session_id,
+                        usuario=usuario_input,
+                        detalle="Inicio de sesión"
+                    )
+                    st.rerun()
+                else:
+                    st.error("Ingresa un usuario válido.")
+        st.stop()
