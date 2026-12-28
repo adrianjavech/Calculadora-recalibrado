@@ -856,8 +856,9 @@ if menu == "🎯 Recomendador de Plan":
                 st.session_state.plan_recomendado = plan
                 st.session_state.recomendacion_generada = True
                 registrar_evento(
-                    usuario=st.session_state.usuario_actual,
                     evento="GENERAR_RECOMENDACION",
+                    sesion_id=st.session_state.session_id,
+                    usuario=st.session_state.usuario_actual,
                     plan=plan,
                     continuidad=tiene_continuidad,
                     num_asegurados=Numero_dependientes,
